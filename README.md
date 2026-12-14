@@ -22,9 +22,32 @@ Only connect trusted local clients. Read the [security notes](SECURITY.md) befor
 
 ### Install on Windows x64
 
-1. Download the **win-x64.msi** file and its **.sha256** file from the [latest release](https://github.com/forsonny/qi-mini-desktop/releases/latest). The MSI is unsigned. Check its SHA-256 against the release notes before opening it. Windows may display an unknown publisher warning.
-2. Run the MSI. It installs for your Windows account in `%LOCALAPPDATA%\Qi Mini Desktop` and includes a private Node.js runtime. Windows PowerShell 5.1 and .NET Framework 4.8 are required. The SDK and a global Node installation are unnecessary.
-3. For a separate desktop, open **Qi Mini Desktop Setup** from Start and follow the [sign-in steps](#set-up-automatic-sign-in). Use **Qi Mini Desktop** for subsequent launches. Background mode skips this step.
+Windows PowerShell 5.1 and .NET Framework 4.8 are required. The installer includes a private Node.js runtime. For other versions, use the checksum in the [corresponding release notes](https://github.com/forsonny/qi-mini-desktop/releases).
+
+#### Install the unsigned v0.3.0 MSI
+
+**This installer is unsigned.** Windows may show **Unknown publisher** or **Windows protected your PC**. Only continue if you trust the project and downloaded the MSI from [the official v0.3.0 release](https://github.com/forsonny/qi-mini-desktop/releases/tag/v0.3.0).
+
+1. Download `Qi-Mini-Desktop-0.3.0-win-x64.msi`. In File Explorer, open the folder containing the download, click the address bar, type `powershell` and press Enter.
+2. Paste this check into PowerShell. It reads the file without launching it.
+
+```powershell
+$expected = 'd543012fcb096ff3151951836dfc1fe0df04e330a197077adba239fda29d0c11'
+$sha = [System.Security.Cryptography.SHA256]::Create()
+try {
+    $file = Get-Item -LiteralPath '.\Qi-Mini-Desktop-0.3.0-win-x64.msi' -ErrorAction Stop
+    $hash = $sha.ComputeHash([IO.File]::ReadAllBytes($file.FullName))
+    [BitConverter]::ToString($hash).Replace('-', '') -eq $expected
+} finally { $sha.Dispose() }
+```
+
+3. **Stop if you see `False` or an error.** Check the filename and version, then download a fresh copy from the official release. `True` confirms that the file matches the published checksum. It does not verify the publisher or guarantee safety.
+4. Double-click the verified MSI. If SmartScreen says **Windows protected your PC**, select **More info** and check the filename. Choose **Run anyway** only if Windows offers it and you trust this download. If Windows reports malware, blocks installation, or gives no option to continue, stop. Leave security protections enabled and contact your administrator on a managed PC.
+5. Follow the installer prompts to finish installing for your Windows account.
+
+#### After installation
+
+Qi installs in `%LOCALAPPDATA%\Qi Mini Desktop`. For a separate desktop, open **Qi Mini Desktop Setup** from Start and follow the [sign-in steps](#set-up-automatic-sign-in). Use **Qi Mini Desktop** for subsequent launches. Background mode skips this step.
 
 To check the installed worker and print the paths for an MCP client, run this in PowerShell.
 
