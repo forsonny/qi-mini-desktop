@@ -1,0 +1,23 @@
+# Changelog
+
+## Unreleased
+
+## [0.2.1] - 2026-12-14
+
+### Added
+
+- Qi Mini Desktop Setup guides Windows child session enablement, sign-out and connection checks. The user confirms whether sign-in required input.
+- The setup wizard is available through `node qi.mjs setup`.
+- Windows build workflow, source setup instructions, security guidance and third-party notices.
+
+### Fixed
+
+- Clean checkouts create the build directory and preserve the exact vendor file bytes. The SHA-256 check works under npm and Windows PowerShell.
+
+## [0.1.0] - 2026-12-14
+
+### Added
+
+- Local Windows background controls, reusable child viewer and supervised physical input.
+- CLI and stdio MCP tools for window inspection, actions, screenshots, optional OCR and batches.
+- Agent skill, Windows build instructions and disposable interaction tests.

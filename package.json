@@ -1,0 +1,12 @@
+{
+  "name": "qi-mini-desktop",
+  "version": "0.2.1",
+  "private": true,
+  "license": "Apache-2.0",
+  "description": "Local Windows desktop control through a CLI and stdio MCP server.",
+  "type": "module",
+  "scripts": {
+    "build": "powershell.exe -NoProfile -File Build.ps1",
+    "test": "powershell.exe -NoProfile -File tests/Test-Background.ps1"
+  }
+}

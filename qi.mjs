@@ -1,0 +1,165 @@
+import {spawn,spawnSync} from 'node:child_process'
+import {createConnection} from 'node:net'
+import {readFileSync,writeFileSync} from 'node:fs'
+import {join} from 'node:path'
+import {createInterface} from 'node:readline'
+import {fileURLToPath} from 'node:url'
+const root=fileURLToPath(new URL('.',import.meta.url))
+const ps=join(process.env.SystemRoot,'System32','WindowsPowerShell','v1.0','powershell.exe')
+const operations='status windows inspect capture launch invoke click set toggle select scroll focus move drag type paste key hotkey resize'.split(' ')
+const fields={
+ op:{enum:operations},mode:{enum:['background','child','physical']},
+ ...Object.fromEntries('window find id text key modifiers exe'.split(' ').map(k=>[k,{type:'string'}])),
+ ...Object.fromEntries('annotate ocr interactive values changed'.split(' ').map(k=>[k,{type:'boolean'}])),
+ ...Object.fromEntries(['limit','depth','count'].map(k=>[k,{type:'integer',minimum:0}])),
+ ...Object.fromEntries(['at','to','crop','rect'].map(k=>{const n=['at','to'].includes(k)?2:4;return [k,{type:'array',items:{type:'integer'},minItems:n,maxItems:n}]})),
+ button:{enum:['left','middle','right']},direction:{enum:['up','down']}
+}
+const spec={type:'object',properties:fields,required:['op'],additionalProperties:false}
+const tools=[
+ {name:'qi_desktop',description:'Qi Mini Desktop for native Windows UI. Default background. windows then inspect a window token. Use id for UIA actions. Child uses a separate signed-in viewer. Physical requires explicit user approval and a local confirmation. at/to are window pixels. Capture may contain private content. Never use for credentials. Verify actions with inspect or capture.',inputSchema:spec},
+ {name:'qi_batch',description:'Run up to 8 background or child operations sequentially. Stops on error or focus warning. No automatic retry or rollback.',inputSchema:{type:'object',properties:{steps:{type:'array',items:spec,minItems:1,maxItems:8}},required:['steps'],additionalProperties:false}}
+]
+let worker,localSession
+const cache=new Map()
+function check(q){
+ if(!q||!operations.includes(q.op))throw Error('Unknown operation')
+ for(const [key,value] of Object.entries(q)){
+  if(!Object.hasOwn(fields,key))throw Error('Unknown field '+key)
+  const f=fields[key]
+  if(f.enum?!f.enum.includes(value):f.type==='array'?(!Array.isArray(value)||value.length!==f.minItems||!value.every(Number.isSafeInteger)):f.type==='integer'?(!Number.isSafeInteger(value)||value<0):typeof value!==f.type)throw Error('Invalid '+key)
+ }
+ if(q.op==='set' && q.text===undefined)throw Error('Missing text')
+ if(q.op==='click' && q.id && (q.at||q.button||q.modifiers||q.count))throw Error('Use either id or pointer options')
+ if(q.count!==undefined&&![1,2].includes(q.count))throw Error('Count must be 1 or 2')
+}
+function send(q,pipe){
+ return new Promise((resolve,reject)=>{
+  let input,output,source
+  if(pipe){source=input=output=createConnection(pipe)}
+  else{
+   if(!worker||worker.killed){
+    worker=spawn(ps,['-NoProfile','-NonInteractive','-STA','-File',join(root,'src','Worker.ps1')],{windowsHide:true,stdio:['pipe','pipe','inherit']})
+    worker.stdin.on('error',()=>{})
+   }
+   source=worker;input=worker.stdin;output=worker.stdout
+  }
+  let raw='',done=false
+  const finish=(err,result)=>{
+   if(done)return
+   done=true;clearTimeout(timer)
+   output.off('data',data);source.off('close',closed);source.off('error',failed)
+   if(pipe)source.destroy()
+   else if(err)source.kill()
+   if(err)reject(err);else resolve(result)
+  }
+  const failed=e=>finish(e)
+  const closed=()=>failed(Error('Desktop worker closed. Check result before retrying.'))
+  const data=part=>{
+   raw+=part
+   if(raw.includes('\n')){
+    try{finish(null,JSON.parse(raw))}catch{failed(Error('Invalid desktop reply'))}
+   }
+  }
+  const timer=setTimeout(()=>failed(Error('Operation timed out. Verify state before retrying.')),q.mode==='physical'?90000:30000)
+  source.once('error',failed);source.once('close',closed)
+  output.setEncoding('utf8');output.on('data',data)
+  input.write(JSON.stringify(q)+'\n')
+ })
+}
+async function run(q){
+ check(q)
+ let pipe
+ if(q.mode==='child'){
+  localSession??=(await send({op:'status'})).session
+  let info
+  try{info=readFileSync(join(process.env.LOCALAPPDATA,'QiMiniDesktop','viewer-'+localSession+'.txt'),'utf8').split('\n')}catch{throw Error('Open Qi Mini Desktop and wait for child sign-in. Host input will not be used.')}
+  if(!/^QiMini-[a-f0-9]{32}$/.test(info[0])||!Number(info[1])||Number(info[1])===localSession)throw Error('Invalid child marker')
+  pipe='\\\\.\\pipe\\'+info[0]
+ }
+ const result=await send(q,pipe)
+ if(result.error)return result
+ if(result.tree&&q.op==='inspect'){
+  const key=JSON.stringify({...q,changed:undefined})
+  const old=cache.get(key)
+  const current=new Map(result.tree.controls.map(c=>[c.id,JSON.stringify(c)]))
+  cache.set(key,current)
+  if(cache.size>20)cache.delete(cache.keys().next().value)
+  if(q.changed&&old){
+   result.tree.controls=result.tree.controls.filter(c=>old.get(c.id)!==current.get(c.id))
+   result.tree.missing=[...old.keys()].filter(k=>!current.has(k))
+   result.tree.delta=true
+  }
+ }
+ if(result.image&&q.ocr){
+  const t=spawnSync(join(process.env.ProgramFiles,'Tesseract-OCR','tesseract.exe'),['stdin','stdout'],{input:Buffer.from(result.image.base64,'base64'),windowsHide:true,timeout:15000})
+  result.ocr=t.status===0?t.stdout.toString('utf8').trim().slice(0,5000):'OCR unavailable'
+ }
+ return result
+}
+async function batch(steps){
+ if(!Array.isArray(steps)||!steps.length||steps.length>8)throw Error('Expected 1-8 steps')
+ for(const q of steps){check(q);if(q.mode==='physical')throw Error('Physical actions require individual requests')}
+ const results=[]
+ for(const q of steps){
+  try{results.push(await run(q))}catch(e){results.push({error:e.message})}
+  if(results.at(-1).error||results.at(-1).warning)break
+ }
+ return results
+}
+async function rpc(m){
+ const response={jsonrpc:'2.0',id:m.id}
+ if(m.method==='initialize')response.result={protocolVersion:['2024-11-05','2025-03-26','2025-06-18','2025-11-25'].includes(m.params.protocolVersion)?m.params.protocolVersion:'2025-06-18',capabilities:{tools:{}},serverInfo:{name:'qi-mini-desktop',version:'0.2.1'}}
+ else if(m.method==='tools/list')response.result={tools}
+ else if(m.method==='ping')response.result={}
+ else if(m.method==='tools/call'){
+  const content=[]
+  try{
+   const {name,arguments:args}=m.params
+   if(!tools.some(t=>t.name===name))throw Error('Unknown tool')
+   const rows=name==='qi_batch'?await batch(args.steps):[await run(args)]
+   for(const r of rows){
+    if(r.image){content.push({type:'image',mimeType:'image/png',data:r.image.base64});delete r.image.base64}
+    content.push({type:'text',text:JSON.stringify(r)})
+   }
+   response.result={content,isError:rows.some(r=>!!r.error)}
+  }catch(e){response.result={isError:true,content:[{type:'text',text:e.message}]}}
+ }else response.error={code:-32601,message:'Method not found'}
+ return response
+}
+const [cmd,...args]=process.argv.slice(2)
+try{
+ if(cmd==='mcp'){
+  for await(const line of createInterface({input:process.stdin})){
+   try{const m=JSON.parse(line);if(m.id!==undefined)console.log(JSON.stringify(await rpc(m)))}
+   catch{console.log(JSON.stringify({jsonrpc:'2.0',id:null,error:{code:-32700,message:'Invalid request'}}))}
+  }
+ }else if(cmd==='setup'){
+  const p=spawnSync(ps,['-NoProfile','-STA','-File',join(root,'src','Setup.ps1')],{stdio:'inherit'})
+  if(p.error)throw p.error
+  process.exitCode=p.status??1
+ }else if(cmd==='open'){
+  const p=spawn(join(root,'bin','QiMini.exe'),[],{detached:true,stdio:'ignore'})
+  p.unref()
+ }else if(!cmd||cmd==='--help'){
+  console.log('Qi Mini Desktop 0.2.1 | setup | open | mcp | json (stdin) | '+operations.join(' ')+'\n--mode background|child|physical --window TOKEN --id ID --at X,Y --out NEW.png')
+ }else{
+  let q={op:cmd},out
+  if(cmd==='json')q=JSON.parse(readFileSync(0,'utf8'))
+  else while(args.length){
+   const option=args.shift()
+   if(!option.startsWith('--'))throw Error('Expected --option')
+   const k=option.slice(2),f=fields[k]
+   if(k==='out'){out=args.shift();continue}
+   if(!f)throw Error('Unknown option '+option)
+   const v=f.type==='boolean'?true:args.shift()
+   if(v===undefined)throw Error('Missing '+k)
+   q[k]=f.type==='array'?v.split(',').map(Number):f.type==='integer'?Number(v):v
+  }
+  const result=Array.isArray(q)?await batch(q):await run(q)
+  if(out&&result.image){writeFileSync(out,Buffer.from(result.image.base64,'base64'),{flag:'wx'});delete result.image.base64;result.file=out}
+  console.log(JSON.stringify(result))
+  if([result].flat().some(r=>r.error))process.exitCode=1
+ }
+}catch(e){console.error(JSON.stringify({error:e.message}));process.exitCode=1}
+finally{worker?.stdin.end()}

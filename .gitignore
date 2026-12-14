@@ -1,0 +1,13 @@
+/bin/
+/node_modules/
+.env
+.env.*
+*.log
+*.png
+*.pfx
+*.key
+*.pem
+*.rdp
+.vs/
+Thumbs.db
+Desktop.ini

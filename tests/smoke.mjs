@@ -1,0 +1,72 @@
+import {spawn} from 'node:child_process'
+import assert from 'node:assert/strict'
+import {createInterface} from 'node:readline'
+import {fileURLToPath} from 'node:url'
+const root=fileURLToPath(new URL('../',import.meta.url))
+const mode=process.argv.includes('--child')?'child':'background'
+const client=spawn(process.execPath,['qi.mjs','mcp'],{cwd:root,stdio:['pipe','pipe','inherit']})
+const lines=createInterface({input:client.stdout})[Symbol.asyncIterator]()
+let id=0
+async function call(method,params){
+ client.stdin.write(JSON.stringify({jsonrpc:'2.0',method,id:++id,params})+'\n')
+ const response=JSON.parse((await lines.next()).value)
+ assert.equal(response.id,id)
+ assert(!response.error)
+ return response.result
+}
+async function send(op,args={},fail=false){
+ const res=await call('tools/call',{name:'qi_desktop',arguments:{op,mode,...args}})
+ assert(!res.isError||fail,res.content.at(-1).text.slice(0,160))
+ const data=JSON.parse(res.content.at(-1).text)
+ assert.equal(res.isError,fail,JSON.stringify(data).slice(0,300))
+ if(op==='capture'&&!fail)assert(res.content[0].data.startsWith('iVBOR'))
+ return data
+}
+try{
+ assert.equal((await call('initialize',{protocolVersion:'2025-06-18',capabilities:{},clientInfo:{name:'test',version:'1'}})).serverInfo.name,'qi-mini-desktop')
+ assert.equal((await call('tools/list',{})).tools.length,2)
+ const status=await send('status')
+ console.log(status)
+ if(mode==='child' && !process.argv.includes('--reuse')){
+  assert.notEqual(status.session,(await send('status',{mode:'background'})).session)
+  await send('launch',{exe:root+'bin\\Fixture.exe'})
+  await new Promise(r=>setTimeout(r,1200))
+ }
+ const targets=(await send('windows',{find:'QiMiniFixture'})).windows.filter(w=>w.app==='Fixture')
+ assert.equal(targets.length,1)
+ const window=targets[0].window
+ const opts={window,values:true,interactive:true}
+ const initial=await send('inspect',opts)
+ const edit=initial.tree.controls.find(c=>c.actions.includes('Value'))
+ const btn=initial.tree.controls.find(c=>c.name.startsWith('Count'))
+ assert(edit&&btn)
+ await send('inspect',{window:'0-1-1-1'},true)
+ await send('click',{window,id:'1_111111'},true)
+ if(mode==='background'){
+  await send('click',{window,at:[40,120]},true)
+  await send('key',{window,key:'Enter'},true)
+ }
+ const sample='Probe '+Date.now()
+ const result=await send('set',{window,id:edit.id,text:sample})
+ assert(result.verified&&!result.focusChanged)
+ const click=await send('click',{window,id:btn.id})
+ assert(!click.focusChanged)
+ const delta=await send('inspect',{...opts,changed:true})
+ assert(delta.tree.delta)
+ assert(delta.tree.controls.some(c=>c.value===sample))
+ assert(delta.tree.controls.some(c=>c.name.startsWith('Count')&&c.name!==btn.name))
+ const shot=await send('capture',{window,annotate:true,crop:[0,0,320,170]})
+ assert.equal(shot.image.width,320)
+ const group=await call('tools/call',{name:'qi_batch',arguments:{steps:[{op:'inspect',mode,window,find:'Count'},{op:'status',mode}]}})
+ assert(!group.isError&&group.content.length===2)
+ if(mode==='child'){
+  await send('click',{window,at:[btn.rect[0]+25,btn.rect[1]+15]})
+  const next=await send('inspect',opts)
+  assert(next.tree.controls.some(c=>c.name==='Count '+(Number(btn.name.split(' ')[1]||0)+2)))
+  await send('click',{window,at:[edit.rect[0]+10,edit.rect[1]+8]})
+  await send('hotkey',{window,key:'ctrl+a'})
+  await send('type',{window,text:'Independent'})
+  assert((await send('inspect',opts)).tree.controls.some(c=>c.value==='Independent'))
+ }
+ console.log('PASS',mode,'MCP, targeting, rejection, field, clicks, delta, PNG and batch')
+}finally{client.stdin.end()}

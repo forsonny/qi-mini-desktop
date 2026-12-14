@@ -1,0 +1,5 @@
+* text=auto eol=lf
+*.ps1 text eol=crlf
+*.cs text eol=crlf
+/vendor/runtime.ps1 -text whitespace=cr-at-eol
+/vendor/LICENSE -text

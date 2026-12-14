@@ -1,0 +1,121 @@
+<h1 align="center"><img src=".github/desktop.svg" alt="Qi Mini Desktop" width="100%"></h1>
+
+<p align="center">
+  <a href="https://github.com/forsonny/qi-mini-desktop/actions/workflows/windows.yml"><img src="https://github.com/forsonny/qi-mini-desktop/actions/workflows/windows.yml/badge.svg?branch=main" alt="Windows build"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache_2.0-16766d" alt="Apache 2.0"></a>
+  <a href="VERIFICATION.md"><img src="https://img.shields.io/badge/Windows_11_Pro-preview-245b9e" alt="Windows 11 Pro preview"></a>
+</p>
+
+**Keep using your mouse while an agent works in Windows.** Qi Mini Desktop lets you inspect native controls, fill fields and click buttons from a local CLI or MCP client. When an app needs a real pointer, open it on a child desktop with its own input.
+
+[Quick start](#quick-start) &nbsp; / &nbsp; [MCP setup](#connect-an-mcp-client) &nbsp; / &nbsp; [Automatic sign-in](#set-up-automatic-sign-in) &nbsp; / &nbsp; [Commands](#commands) &nbsp; / &nbsp; [Test results](VERIFICATION.md)
+
+| Mode | When to use it | Effect on your desktop |
+| --- | --- | --- |
+| Background (default) | Inspect controls and invoke supported actions | No pointer movement. The target app can change focus. |
+| Child | Work in a separate Windows session | Independent pointer. Shares the Windows account and files. |
+| Physical | Use an app that requires local input | Can move the pointer and change focus. Requires approval per action. |
+
+Only connect trusted local clients. Read the [security notes](SECURITY.md) before granting desktop access.
+
+## Quick start
+
+Qi is a Windows preview tested on Windows 11 Pro x64 with Node.js 22 and Windows PowerShell 5.1. Install the .NET Framework 4.8 SDK with the x64 AxImp tool and the .NET Framework 4.8 runtime. The viewer uses the Windows Remote Desktop ActiveX control. OCR additionally uses Tesseract at `%ProgramFiles%\Tesseract-OCR\tesseract.exe`.
+
+In PowerShell, clone the repository, build the local binaries and check the background worker. No npm dependencies or Orca installation are required.
+
+```powershell
+git clone https://github.com/forsonny/qi-mini-desktop.git
+Set-Location qi-mini-desktop
+npm run build
+node qi.mjs status
+node qi.mjs windows --find "Calculator"
+```
+
+Status returns JSON with the mode, session number, pause state and version. The window list can be empty if Calculator is closed. Background mode works without enabling child sessions. The build creates `bin` locally and does not install shortcuts or register an MCP server.
+
+## Set up automatic sign-in
+
+1. Run `node qi.mjs setup` from the project folder after building. If Qi is using temporary mode, save your work and end the child session from the tray first.
+2. If the feature is off, choose **Enable on this PC** and approve ChildSwitch.exe in Windows. This machine-wide setting stays enabled after Qi closes. Close setup without enabling it to keep temporary mode.
+3. When prompted, save your work, sign out of Windows and sign back in with your Windows password. Locking the screen is insufficient. Reopen setup. Qi never signs you out of the main desktop.
+4. Choose **Open Qi** if the viewer is closed. Wait for it to park, then choose **Check connection**. With a connected viewer, setup can check the existing session. Choose **Yes, automatically** only if you observed that sign-in required no input inside Qi. If you entered credentials, choose **No, I signed in**. If unsure, close setup and test a fresh viewer after saving your work.
+5. Use the regular viewer for future launches. Windows can still require authentication. Setup leaves credential delegation policies unchanged. A volatile per-user registry value under `HKCU\Software\QiMiniDesktop\PendingSetup` holds the Windows session number after enabling the feature.
+
+## Use the viewer
+
+For a separate desktop, run `node qi.mjs open`. Approve ChildSwitch.exe if Windows asks to enable child sessions. Sign in only in the local Windows dialog. Wait for the viewer to park off-screen. Use the notification area icon to show, park, pause, resume or end the session. Double-click the icon to show the viewer. Ctrl+Alt+F11 requests pause if the shortcut is available. Holding Escape blocks new actions. Pause does not undo an action already sent.
+
+**Keep the viewer open between tasks to reuse sign-in.** The local RDP control requests Windows' native child sign-in. Windows may still require authentication on each fresh connection. Qi saves no password, PIN, credential file or automatic logon policy. Closing the viewer signs out the child after confirmation. Save work first. When Qi temporarily enables the Windows feature, a helper attempts to restore it on viewer exit. Windows may leave its on-demand RDP services running.
+
+The child has its own input desktop and shares the account, files and profile. Do not use it as a security sandbox. A single-instance app may open on the main desktop instead. Verify the child window before doing anything else. Never send credentials to the CLI, MCP, or agent. Only request captures where the target contains no sensitive information. Password detection cannot recognize every custom control.
+
+## Commands
+
+Run these commands from the project root in PowerShell.
+
+```powershell
+node qi.mjs status
+node qi.mjs windows --find "Calculator"
+node qi.mjs setup
+node qi.mjs open
+node qi.mjs status --mode child
+node qi.mjs windows --mode child
+```
+
+Use the window token returned by windows in place of WINDOW and a control ID from inspect in place of ID. Supply the same mode every time. These examples describe command syntax and require compatible targets.
+
+```powershell
+node qi.mjs inspect --window WINDOW --interactive --limit 30
+node qi.mjs click --window WINDOW --id ID
+node qi.mjs inspect --window WINDOW --find "Count"
+node qi.mjs capture --window WINDOW --annotate --out new-image.png
+node qi.mjs click --mode child --window WINDOW --at 80,120
+```
+
+For JSON input, use `node qi.mjs json` with a single request or a JSON array of one to eight requests on stdin. In MCP, use `qi_desktop` for an object or `qi_batch` with a steps array. Batches stop on error or focus warning. They do not offer rollback or exclusive ownership between commands. One agent should own each interaction sequence.
+
+| Operation | Inputs and limits |
+| --- | --- |
+| status, windows | Mode, optional find filter for windows. The session number identifies the desktop. |
+| inspect | window, optional interactive, find, values, changed, limit and depth. Default 80 results, maximum 500, maximum 1,200 visited nodes. Deltas require the same query and a persistent server process. |
+| capture | window, optional crop x,y,width,height, annotate and ocr. Boxes follow control order starting at 1. Convert image coordinates to window pixels by dividing by image.scale and adding the crop origin. PrintWindow can return a blank image for some surfaces. OCR uses the local Tesseract installation. |
+| click, invoke, toggle, select, set | window and control id. Use text for set. Background uses UI Automation or compatible Win32 buttons and edits. A control can change focus on its own. |
+| scroll | window, direction up or down and a supported control id, or at coordinates in child or physical mode. |
+| launch | Child only. Give an absolute local desktop exe path. No arguments. |
+| focus, resize | Child or physical. Use rect x,y,width,height for resize. |
+| move, click, drag | Child or physical. Use at x,y relative to the full window. Drag adds to x,y. Pointer click accepts button, count 1 or 2 and modifiers. |
+| type, key, hotkey, paste | Focus the target first. Use text for type or paste and key for a key or shortcut. Paste is child-only. |
+| physical mode | Only with prior user permission. The local confirmation defaults to No. Each action must be confirmed individually. Physical batches are rejected. |
+
+A sent action can be unverified. Inspect or capture its actual effect before continuing, particularly after a timeout. Focus warnings require a check before more input. Background mode does not automatically escalate. When an app cannot expose controls, launch a separate instance on the child desktop if appropriate. Keep the viewer parked, since a minimized RDP viewer may suppress input.
+
+## Build and verify
+
+Close Qi and its MCP workers before rebuilding. The build uses the Windows SDK .NET Framework 4.8 tools, AxImp, and the installed .NET Framework compiler. The pinned source under vendor is the Windows helper from [Orca v1.4.207](https://github.com/stablyai/orca/blob/v1.4.207/native/computer-use-windows/runtime.ps1), covered by the [MIT notice](vendor/LICENSE). Build.ps1 checks its digest and extracts the helper functions without the CLI entry point.
+
+```powershell
+powershell.exe -NoProfile -File .\Build.ps1
+powershell.exe -NoProfile -STA -File .\tests\Test-Setup.ps1
+powershell.exe -NoProfile -File .\tests\Test-Background.ps1
+```
+
+The background test builds and closes a disposable window. For a live child test open the viewer, complete Windows sign-in, and run `node tests\smoke.mjs --child` after the background test. Add `--reuse` to repeat against the same child fixture. Keep normal work out of the test fixture. The fixture exits automatically after eight minutes.
+
+## Connect an MCP client
+
+In T3 Code or another local stdio MCP client, add a server named `qi-mini-desktop` with command `node`. Use the absolute path to `qi.mjs` as the first argument and `mcp` as the second. To print the exact arguments from your checkout, run the following in PowerShell.
+
+```powershell
+@((Resolve-Path .\qi.mjs).Path, 'mcp') | ConvertTo-Json -Compress
+```
+
+Keep paths with spaces as a single argument. Verify that the client lists `qi_desktop` and `qi_batch`. Request `{"op":"status"}` through `qi_desktop` to check the background worker. For clients supporting agent skills, copy [SKILL.md](skill/SKILL.md) into a skill directory named `qi-mini-desktop`.
+
+## Removal
+
+Save your work, end the child desktop from the tray, stop the MCP server, and remove the client registration and any skill or shortcuts you installed. Removing the project folder leaves the Windows child sessions setting unchanged.
+
+## License
+
+Qi Mini Desktop's original code is licensed under [Apache-2.0](LICENSE). The bundled Orca runtime retains its [MIT license](vendor/LICENSE). See [third-party notices](THIRD_PARTY_NOTICES.md), [verification notes](VERIFICATION.md) and the [changelog](CHANGELOG.md).
