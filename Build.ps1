@@ -14,6 +14,7 @@ try{
  $ax=Join-Path ${env:ProgramFiles(x86)} 'Microsoft SDKs\Windows\v10.0A\bin\NETFX 4.8 Tools\x64\AxImp.exe'
  if(!(Test-Path -LiteralPath $ax)){throw "Install the .NET Framework 4.8 SDK. Missing $ax"}
  $csc="$env:windir\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+ & .\src\Build-Gpu.ps1
  & $csc /nologo /target:library /out:bin\QiNative.dll src\Native.cs
  if($LASTEXITCODE){throw 'Native build failed'}
  & $ax "$env:windir\System32\mstscax.dll" /out:"$pwd\bin\AxRdp.dll"

@@ -4,9 +4,110 @@ $base=Split-Path $PSScriptRoot
 Add-Type -Path "$base\bin\QiNative.dll"
 [void][QiNative]::SetProcessDPIAware()
 . "$base\bin\OrcaLibrary.ps1"
-Add-Type -ReferencedAssemblies System.Drawing,"$base\bin\QiNative.dll" -Namespace Qi -Name Focus -MemberDefinition @'
+Add-Type -ReferencedAssemblies System.Drawing,"$base\bin\QiNative.dll" -Namespace Qi -Name Focus -MemberDefinition (@'
+[StructLayout(LayoutKind.Sequential)]
+struct Box {
+    public int left,top,right,bottom;
+    public Box(System.Drawing.Rectangle r){left=r.Left;top=r.Top;right=r.Right;bottom=r.Bottom;}
+}
+[DllImport(@"GPU_DLL")] static extern int CaptureRegion(IntPtr h,Box bounds,Box crop,IntPtr pixels,long ticks);
+[DllImport(@"GPU_DLL")] static extern void CloseGpu();
+static readonly object gate=new object();
+static readonly System.Threading.Timer idle=new System.Threading.Timer(ReleaseIdle,null,-1,-1);
+static long expires;
+[DllImport(@"GPU_DLL")] static extern int StartGpu(IntPtr h);
+static string active,starting,unavailable;
+static long retryAt;
+static void RefreshIdle(){
+    expires=System.Diagnostics.Stopwatch.GetTimestamp()+5*System.Diagnostics.Stopwatch.Frequency;
+    idle.Change(5100,-1);
+}
+static void ReleaseIdle(object unused){
+    lock(gate){
+        if(active!=null && System.Diagnostics.Stopwatch.GetTimestamp()>=expires){
+            CloseGpu();
+            active=null;
+        }
+    }
+}
+public static void StopGpu(){
+    lock(gate){
+        starting=null;
+        if(active!=null){CloseGpu();active=null;}
+    }
+}
+static void WarmUp(IntPtr h,string token){
+    lock(gate){
+        try{
+            if(starting!=token)return;
+            active=null;
+            if(StartGpu(h)==0){
+                active=token;
+                RefreshIdle();
+            }
+        }catch(DllNotFoundException){}
+        catch(EntryPointNotFoundException){}
+        catch(BadImageFormatException){}
+        finally{
+            if(active==null){
+                unavailable=token;
+                retryAt=System.Diagnostics.Stopwatch.GetTimestamp()+30*System.Diagnostics.Stopwatch.Frequency;
+            }
+            starting=null;
+        }
+    }
+}
+public static System.Drawing.Bitmap TryGpu(IntPtr h,string token,System.Drawing.Rectangle bounds,int[] v,long ticks,out System.Drawing.Rectangle area){
+    area=System.Drawing.Rectangle.Empty;
+    if(v.Length==0||v.Length%4!=0||v.Length>32)return null;
+    long total=0;
+    for(int i=0;i<v.Length;i+=4){
+        var r=new System.Drawing.Rectangle(v[i],v[i+1],v[i+2],v[i+3]);
+        if(r.X<0||r.Y<0||r.Width<=0||r.Height<=0||r.X>bounds.Width-r.Width||r.Y>bounds.Height-r.Height)return null;
+        total+=(long)r.Width*r.Height;
+        area=i==0?r:System.Drawing.Rectangle.Union(area,r);
+    }
+    if(total>1000000||(long)area.Width*area.Height>4000000)return null;
+    if(!System.Threading.Monitor.TryEnter(gate))return null;
+    try{
+        if(active!=token){
+            if(unavailable==token && ticks<retryAt)return null;
+            if(starting==null){
+                starting=token;
+                System.Threading.ThreadPool.QueueUserWorkItem(delegate{WarmUp(h,token);});
+            }
+            return null;
+        }
+        var bmp=new System.Drawing.Bitmap(area.Width,area.Height);
+        bool ok=false;
+        try{
+            var bits=bmp.LockBits(new System.Drawing.Rectangle(0,0,area.Width,area.Height),System.Drawing.Imaging.ImageLockMode.WriteOnly,bmp.PixelFormat);
+            int result;
+            try{result=CaptureRegion(h,new Box(bounds),new Box(area),bits.Scan0,ticks);}
+            finally{bmp.UnlockBits(bits);}
+            RefreshIdle();
+            if(result!=0 && result!=-1)active=null;
+            if(result!=0)return null;
+            ok=true;
+            return bmp;
+        }catch(DllNotFoundException){return null;}
+        catch(EntryPointNotFoundException){return null;}
+        catch(BadImageFormatException){return null;}
+        finally{if(!ok)bmp.Dispose();}
+    }finally{System.Threading.Monitor.Exit(gate);}
+}
 [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr h, uint flag);
 [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+delegate bool VisitWindow(IntPtr child,IntPtr root);
+[DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr root,VisitWindow visit,IntPtr data);
+public static bool HasProtectedField(IntPtr root){
+    bool found=false;
+    EnumChildWindows(root,delegate(IntPtr child,IntPtr parent){
+        found=IsWindowVisible(child)&&QiNative.Pattern(parent,child)=="Protected";
+        return !found;
+    },root);
+    return found;
+}
 [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern IntPtr FindWindowEx(IntPtr parent,IntPtr after,string cls,IntPtr title);
 [DllImport("user32.dll")] public static extern IntPtr ChildWindowFromPointEx(IntPtr h,System.Drawing.Point p,uint flags);
 [DllImport("user32.dll")] public static extern bool ScreenToClient(IntPtr h,ref System.Drawing.Point p);
@@ -90,7 +191,7 @@ public static long LastInput(){
     var info=new InputInfo{size=(uint)Marshal.SizeOf(typeof(InputInfo))};
     return GetLastInputInfo(ref info)?(long)info.time:-1;
 }
-'@
+'@).Replace('GPU_DLL',"$base\bin\QiGpu.dll")
 $focusDir=Join-Path $env:LOCALAPPDATA 'QiMiniDesktop\focus-v1'
 function Get-ForegroundRoot([IntPtr]$fg=[QiNative]::GetForegroundWindow()) {
  if($fg -eq [IntPtr]::Zero){return $fg}
@@ -136,6 +237,7 @@ function Read-Window([long]$Number) {
  $w
 }
 $handles=@{}
+$captureRoot=@{}
 $timings=@{}
 function Read-Controls($root,$bounds,$req) {
  $walker=[Windows.Automation.TreeWalker]::ControlViewWalker
@@ -179,8 +281,21 @@ function Read-Controls($root,$bounds,$req) {
  }
  [pscustomobject]@{controls=$result.ToArray();truncated=($queue.Count -gt 0 -or $seen -ge 1200);depth=$depth}
 }
-function Capture-Window($handle,$bounds,$req,$tree) {
- $bmp=[QiNative]::Capture($handle,$bounds.width,$bounds.height)
+function Capture-Window($handle,$bounds,$req,$response,$ticks) {
+ $bmp=$null
+ $tree=$response.tree
+ $area=[Drawing.Rectangle]::Empty
+ $regions=if($req.crops){$req.crops}else{$req.crop}
+ if($regions -and !$req.annotate -and $req.backend -ne 'window'){
+  $frame=[Drawing.Rectangle]::new($bounds.x,$bounds.y,$bounds.width,$bounds.height)
+  $bmp=[Qi.Focus]::TryGpu($handle,$req.window,$frame,$regions,$ticks,[ref]$area)
+ }
+ if($bmp){$response.captureBackend='gpu'}
+ else{
+  $area=[Drawing.Rectangle]::Empty
+  $response.captureBackend='window'
+  $bmp=[QiNative]::Capture($handle,$bounds.width,$bounds.height)
+ }
  try{
   if($req.annotate){
    $g=[Drawing.Graphics]::FromImage($bmp)
@@ -196,6 +311,7 @@ function Capture-Window($handle,$bounds,$req,$tree) {
    $total=0L
    for($i=0;$i -lt $v.Length;$i+=4){
     $rect=[Drawing.Rectangle]::new($v[$i],$v[$i+1],$v[$i+2],$v[$i+3])
+    $rect.Offset(-$area.X,-$area.Y)
     $total+=[long]$rect.Width*$rect.Height
     if($rect.X -lt 0 -or $rect.Y -lt 0 -or $rect.Width -lt 1 -or $rect.Height -lt 1 -or $rect.X -gt $bmp.Width-$rect.Width -or $rect.Y -gt $bmp.Height-$rect.Height -or $total -gt 1000000){throw 'Invalid crops or more than one million pixels'}
     $item=@{width=$rect.Width;height=$rect.Height;scale=1}
@@ -213,9 +329,11 @@ function Capture-Window($handle,$bounds,$req,$tree) {
    return
   }
   if($req.crop){
-   $v=$req.crop
+   $v=if($response.captureBackend -eq 'gpu'){@(0,0,$bmp.Width,$bmp.Height)}else{$req.crop}
    if($v.Count -ne 4 -or $v[0] -lt 0 -or $v[1] -lt 0 -or $v[2] -le 0 -or $v[3] -le 0 -or $v[0]+$v[2] -gt $bmp.Width -or $v[1]+$v[3] -gt $bmp.Height){throw 'Invalid crop'}
-   $cut=$bmp.Clone([Drawing.Rectangle]::new($v[0],$v[1],$v[2],$v[3]),$bmp.PixelFormat);$bmp.Dispose();$bmp=$cut
+   if($response.captureBackend -eq 'window'){
+    $cut=$bmp.Clone([Drawing.Rectangle]::new($v[0],$v[1],$v[2],$v[3]),$bmp.PixelFormat);$bmp.Dispose();$bmp=$cut
+   }
    if([long]$bmp.Width*$bmp.Height*4 -le $MaxScreenshotPngBytes){
     $encoded=[Qi.Focus]::Encode($bmp,$MaxScreenshotPngBytes)
     if($encoded){return @{width=$bmp.Width;height=$bmp.Height;scale=1;base64=$encoded}}
@@ -252,7 +370,7 @@ function Resolve-VirtualPoint($xy,$bounds,$h){
 }
 function Send-VirtualPointer($req,$bounds,$h,$root,$before){
  if($req.op -notin 'move','click','drag' -or [QiNative]::IsIconic($h) -or ![Qi.Focus]::IsWindowVisible($h)){throw 'Expected a visible, restored virtual pointer target'}
- if((Test-OrcaSensitiveElement $root) -or $root.FindFirst([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::IsPasswordProperty,$true))){throw 'Protected window'}
+ if((Test-OrcaSensitiveElement $root) -or [Qi.Focus]::HasProtectedField($h) -or $root.FindFirst([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::IsPasswordProperty,$true))){throw 'Protected window'}
  $start=Resolve-VirtualPoint $req.at $bounds $h
  $dest=$start.handle
  if($req.op -eq 'drag'){
@@ -350,9 +468,10 @@ function Select-ExplorerItem($element,$window,$before){
  $selection
 }
 function Invoke-Qi($req) {
+ $ticks=[Diagnostics.Stopwatch]::GetTimestamp()
  $mode=if($req.mode){[string]$req.mode}else{'background'}
  if($mode -notin 'child','background','virtual','physical' -or (($mode -eq 'child') -ne ($ChildId -gt 0))){throw 'Session mode mismatch'}
- if($req.op -eq 'status'){return @{session=$session;mode=$mode;paused=[bool]($paused -and $paused.WaitOne(0));childBatch=[bool]$ChildId;multiCrop=$true;version='0.8.0'}}
+ if($req.op -eq 'status'){return @{session=$session;mode=$mode;paused=[bool]($paused -and $paused.WaitOne(0));childBatch=[bool]$ChildId;multiCrop=$true;version='0.9.0'}}
  Assert-Running
  if($req.op -eq 'regions'){$req.op='capture'}
  if($req.op -eq 'windows'){
@@ -371,7 +490,8 @@ function Invoke-Qi($req) {
  $h=[IntPtr]([long]$Matches[1])
  $w=Read-Window $h.ToInt64()
  if($w.window -cne $req.window){throw 'Stale window'}
- $root=[Windows.Automation.AutomationElement]::FromHandle($h)
+ $reuse=$req.op -eq 'capture' -and !$req.annotate -and $captureRoot.token -ceq $w.window
+ $root=if($reuse){$captureRoot.element}else{[Windows.Automation.AutomationElement]::FromHandle($h)}
  if($mode -ne 'background' -or $req.op -in 'inspect','capture'){
   $bounds=Get-OrcaWindowFrame ([pscustomobject]@{MainWindowHandle=$h}) $root
  }
@@ -381,9 +501,20 @@ function Invoke-Qi($req) {
   if($req.op -eq 'inspect' -or $req.annotate){$response.tree=Read-Controls $root $bounds $req}
   if($req.op -eq 'capture'){
    if([QiNative]::IsIconic($h)){throw 'Restore the target first'}
-   if($root.FindFirst([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::IsPasswordProperty,$true))){throw 'Password field present'}
-   if($req.crops){$response.images=@(Capture-Window $h $bounds $req $response.tree)}
-   else{$response.image=Capture-Window $h $bounds $req $response.tree}
+   try{
+    if($reuse -and ($root.Current.NativeWindowHandle -ne $h.ToInt64() -or $root.Current.ProcessId -ne [QiNative]::Owner($h))){
+     $root=[Windows.Automation.AutomationElement]::FromHandle($h)
+    }
+    if([Qi.Focus]::HasProtectedField($h) -or $root.FindFirst([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::IsPasswordProperty,$true))){throw 'Password field present'}
+   }catch{
+    $captureRoot.Clear()
+    [Qi.Focus]::StopGpu()
+    throw
+   }
+   $captureRoot.token=$w.window
+   $captureRoot.element=$root
+   if($req.crops){$response.images=@(Capture-Window $h $bounds $req $response $ticks)}
+   else{$response.image=Capture-Window $h $bounds $req $response $ticks}
   }
   return $response
  }
@@ -412,7 +543,7 @@ function Invoke-Qi($req) {
   $timingKey="$($w.app).$($req.op)"
   $delay=if($timings[$timingKey]){$timings[$timingKey]}else{16}
   if($req.watch){
-   if([QiNative]::IsIconic($h) -or $root.FindFirst([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::IsPasswordProperty,$true))){throw 'Cannot watch a minimized or protected window'}
+   if([QiNative]::IsIconic($h) -or [Qi.Focus]::HasProtectedField($h) -or $root.FindFirst([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::IsPasswordProperty,$true))){throw 'Cannot watch a minimized or protected window'}
    $priorPixels=[Qi.Focus]::Region($h,$bounds.width,$bounds.height,$req.watch)
   }
  }
@@ -636,7 +767,7 @@ function Answer-Qi([string]$line){
      $rows.Add(@{error='Foreground changed. Stop and check.'});break
     }
     if($step.crops -and $step.changed){
-     $key=$step.window+':'+($step.crops -join ',')
+     $key=$step.window+':'+($step.backend -eq 'window')+':'+($step.crops -join ',')
      if($digests.ContainsKey($key)){$step|Add-Member NoteProperty previous $digests[$key] -Force}
     }
     try{$row=Invoke-Qi $step}catch{$row=@{error=$_.Exception.Message;line=$_.InvocationInfo.ScriptLineNumber}}

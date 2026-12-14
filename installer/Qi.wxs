@@ -44,6 +44,7 @@
         <File Id="ViewerExe" Source="bin\QiMini.exe" />
         <File Source="bin\ChildSwitch.exe" />
         <File Source="bin\QiNative.dll" />
+        <File Source="bin\QiGpu.dll" />
         <File Source="bin\AxRdp.dll" />
         <File Source="bin\MSTSCLib.dll" />
         <File Source="bin\OrcaLibrary.ps1" />

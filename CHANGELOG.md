@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+## [0.9.0] - 2026-12-14
+
+### Added
+
+- Automatic Windows Graphics Capture and Direct3D 11 acceleration for single and grouped regions. Capture responses identify the backend. Use `backend: "window"` to request PrintWindow.
+
+### Changed
+
+- Repeated captures reuse the validated accessibility root and check for protected fields on each request.
+- Source builds require C++ x64 build tools and the Windows SDK. The x64 installer includes the native GPU helper.
+
+### Security
+
+- Visible native password edits block capture, watched input and virtual pointer actions even if UI Automation omits the password flag.
+
 ## [0.8.0] - 2026-12-14
 
 ### Added

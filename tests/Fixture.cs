@@ -23,6 +23,11 @@ class Fixture : Form {
   var input=new TextBox{AccessibleName="Sample text",Name="sample",Location=new Point(25,30),Width=240};
   var button=new Button{Text="Count",Location=new Point(25,80),Size=new Size(180,50)};
   var toggle=new CheckBox{Text="Enabled",Location=new Point(25,154)};
+  var secret=new TextBox{UseSystemPasswordChar=true,Location=new Point(285,154),Visible=false};
+  f.Controls.Add(secret);
+  var protect=new Button{Text="Protect",Location=new Point(162,154)};
+  f.Controls.Add(protect);
+  protect.Click+=(s,e)=>secret.Visible=!secret.Visible;
   var label=new PointerLabel{Text="QI MINI DESKTOP",Font=new Font("Segoe UI",22),AutoSize=true,Location=new Point(24,195)};
   var delayed=new Button{Text="Delayed",Location=new Point(285,28),Size=new Size(135,36)};
   var duplicate=new Button{Text="Delayed",Location=new Point(285,83),Size=new Size(135,36)};

@@ -25,18 +25,18 @@ Only connect trusted local clients. Read the [security notes](SECURITY.md) befor
 
 Windows PowerShell 5.1 and .NET Framework 4.8 are required. The installer includes a private Node.js runtime. For other versions, use the checksum in the [corresponding release notes](https://github.com/forsonny/qi-mini-desktop/releases).
 
-#### Install the unsigned v0.8.0 MSI
+#### Install the unsigned v0.9.0 MSI
 
-**This installer is unsigned.** Windows may show **Unknown publisher** or **Windows protected your PC**. Only continue if you trust the project and downloaded the MSI from [the official v0.8.0 release](https://github.com/forsonny/qi-mini-desktop/releases/tag/v0.8.0).
+**This installer is unsigned.** Windows may show **Unknown publisher** or **Windows protected your PC**. Only continue if you trust the project and downloaded the MSI from [the official v0.9.0 release](https://github.com/forsonny/qi-mini-desktop/releases/tag/v0.9.0).
 
-1. Download `Qi-Mini-Desktop-0.8.0-win-x64.msi` and its matching `.msi.sha256` file into the same folder. In File Explorer, open the folder containing the download, click the address bar, type `powershell` and press Enter.
+1. Download `Qi-Mini-Desktop-0.9.0-win-x64.msi` and its matching `.msi.sha256` file into the same folder. In File Explorer, open the folder containing the download, click the address bar, type `powershell` and press Enter.
 2. Paste this check into PowerShell. It reads the file without launching it.
 
 ```powershell
-$expected = ([IO.File]::ReadAllText((Get-Item -LiteralPath '.\Qi-Mini-Desktop-0.8.0-win-x64.msi.sha256' -ErrorAction Stop).FullName) -split '\s+')[0]
+$expected = ([IO.File]::ReadAllText((Get-Item -LiteralPath '.\Qi-Mini-Desktop-0.9.0-win-x64.msi.sha256' -ErrorAction Stop).FullName) -split '\s+')[0]
 $sha = [System.Security.Cryptography.SHA256]::Create()
 try {
-    $file = Get-Item -LiteralPath '.\Qi-Mini-Desktop-0.8.0-win-x64.msi' -ErrorAction Stop
+    $file = Get-Item -LiteralPath '.\Qi-Mini-Desktop-0.9.0-win-x64.msi' -ErrorAction Stop
     $hash = $sha.ComputeHash([IO.File]::ReadAllBytes($file.FullName))
     [BitConverter]::ToString($hash).Replace('-', '') -eq $expected
 } finally { $sha.Dispose() }
@@ -64,7 +64,7 @@ Use `& $node $cli` in place of `node qi.mjs` in the examples below. The installe
 
 ### Build from source
 
-Qi is a Windows preview tested on Windows 11 Pro x64 with Node.js 22 and Windows PowerShell 5.1. Install the .NET Framework 4.8 SDK with the x64 AxImp tool and the .NET Framework 4.8 runtime. The viewer uses the Windows Remote Desktop ActiveX control. OCR additionally uses Tesseract at `%ProgramFiles%\Tesseract-OCR\tesseract.exe`.
+Qi is a Windows preview tested on Windows 11 Pro x64 with Node.js 22 and Windows PowerShell 5.1. Install the .NET Framework 4.8 SDK with the x64 AxImp tool and the .NET Framework 4.8 runtime. The source build also requires Visual Studio 2022 C++ x64 build tools and a Windows SDK with C++/WinRT headers for IGraphicsCaptureSession5 (10.0.26100 or later). The viewer uses the Windows Remote Desktop ActiveX control. OCR additionally uses Tesseract at `%ProgramFiles%\Tesseract-OCR\tesseract.exe`.
 
 In PowerShell, clone the repository, build the local binaries and check the background worker. No npm dependencies or Orca installation are required.
 
@@ -118,6 +118,18 @@ node qi.mjs click --mode child --window WINDOW --at 80,120
 
 For JSON input, use `node qi.mjs json` with a single request or a JSON array of one to eight requests on stdin. In MCP, use `qi_desktop` for an object or `qi_batch` with a steps array. Batches stop on errors or warnings. They do not offer rollback or exclusive ownership between commands. One agent should own each interaction sequence.
 
+### GPU capture
+
+For `crop` and `crops`, the default `backend` is `auto`. A persistent worker starts Windows Graphics Capture in the background and uses PrintWindow during startup. Check `captureBackend` on each response. A value of `gpu` means Direct3D 11 copied the requested area from a frame timestamped at or after the request began. A value of `window` means PrintWindow supplied the image. A fresh frame can show an unfinished transition.
+
+The worker keeps one window capture session open for about five seconds after the last GPU attempt. Windows may show a capture border. For a PrintWindow reference, replace WINDOW with a current token and run the following command.
+
+```powershell
+node qi.mjs capture --mode child --window WINDOW --crop 55,37,180,50 --backend window
+```
+
+Full windows, annotations and watched actions use PrintWindow. Automatic regional capture also uses it when the GPU is unavailable, no fresh frame arrives within a 34 ms wait, window geometry or pixel format is unsuitable, or the copied area includes transparency. The GPU path accepts up to one million requested pixels within a bounding rectangle of up to four million pixels. The fallback can take longer than requesting `window` directly.
+
 ### Capture several regions
 
 When status reports `multiCrop: true`, use `capture` with `crops` for several parts of the same window at one instant. Replace WINDOW with a fresh window token and adjust the coordinates to fit. This example returns two lossless PNGs as base64 in JSON.
@@ -128,7 +140,7 @@ node qi.mjs capture --mode child --window WINDOW --crops 55,37,180,50,8,100,44,2
 
 Supply one to eight groups of x, y, width and height in window pixels, up to one million pixels total. A fresh window render supplies every region in order. Each region must fit the 900,000-byte PNG limit at full resolution. Request smaller regions if necessary. Use single `crop` for annotation, OCR or `--out`.
 
-In a persistent MCP client, add `changed: true` to both the first and subsequent requests with the same mode, window and ordered rectangles. Qi compares fresh pixels using SHA-256. The first call returns all images. Each subsequent call omits PNGs marked `unchanged: true` in the ordered `images` metadata. Match the remaining entries to the image blocks in order. The server retains up to 20 sets of region hashes. A missing baseline returns all images. Omit `changed` to request every image.
+In a persistent MCP client, add `changed: true` to both the first and subsequent requests with the same mode, window, backend setting and ordered rectangles. Qi compares fresh pixels using SHA-256. The first call returns all images. Each subsequent call omits PNGs marked `unchanged: true` in the ordered `images` metadata. Match the remaining entries to the image blocks in order. The server retains up to 20 sets of region hashes. A missing baseline returns all images. Omit `changed` to request every image.
 
 ### Checked child input
 
@@ -197,7 +209,7 @@ Replace the sample path with your open file’s exact path, including capitaliza
 | --- | --- |
 | status, windows | Mode, optional find filter for windows. The session number identifies the desktop. |
 | inspect | window, optional interactive, find, values, changed, limit and depth. Default 80 results, maximum 500, maximum 1,200 visited nodes. Deltas require the same query and a persistent server process. |
-| capture | window, optional crop x,y,width,height, annotate and ocr, or [crops with optional changed](#capture-several-regions). Boxes follow control order starting at 1. Convert image coordinates to window pixels by dividing by image.scale and adding the crop origin. PrintWindow can return a blank image for some surfaces. OCR uses the local Tesseract installation. |
+| capture | window, optional [backend auto or window](#gpu-capture), crop x,y,width,height, annotate and ocr, or [crops with optional changed](#capture-several-regions). Boxes follow control order starting at 1. Convert image coordinates to window pixels by dividing by image.scale and adding the crop origin. PrintWindow can return a blank image for some surfaces. OCR uses the local Tesseract installation. |
 | click, invoke, toggle, select, set | window and control id. Background click and set also accept an exact find selector. Use text for set. Background uses UI Automation or compatible Win32 buttons and edits. A control can change focus on its own. |
 | scroll | window, direction up or down and a supported control id, or at coordinates in child or physical mode. |
 | launch | Child only. Give an absolute local desktop exe path. No arguments. |

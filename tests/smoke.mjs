@@ -56,7 +56,7 @@ try{
  for(const [i,crop] of [btn.rect,[12,60,4,4]].entries()){
   assert.equal(first.content[i].data,(await capture({crop})).content[0].data)
  }
- const same=await call('tools/call',{name:'qi_batch',arguments:{steps:[regions,regions]}})
+ const same=await call('tools/call',{name:'qi_batch',arguments:{steps:[regions,{...regions,backend:'auto'}]}})
  assert(!same.isError&&same.content.length===2)
  for(const row of same.content)assert(JSON.parse(row.text).images.every(i=>i.unchanged))
  for(const bad of [{crops:[1,2]},{crops:[0,0,1,1,2,3,0,8]},{crops:[0,0,9999,9999]},{...regions,ocr:true},{...regions,crop:btn.rect}]){
@@ -76,6 +76,25 @@ try{
  console.log('PASS same-frame crops, byte parity, change detection and invalid requests')
  const shot=await send('capture',{window,annotate:true,crop:[0,0,320,170]})
  assert.equal(shot.image.width,320)
+ assert.equal(shot.captureBackend,'window')
+ const plain={window,crop:btn.rect}
+ const reference=await capture({...plain,backend:'window'})
+ assert.equal(JSON.parse(reference.content[1].text).captureBackend,'window')
+ const automatic=await capture({...plain,backend:'auto'})
+ assert(['window','gpu'].includes(JSON.parse(automatic.content[1].text).captureBackend))
+ assert.equal(automatic.content[0].data,reference.content[0].data)
+ assert((await capture({...plain,backend:'invalid'})).isError)
+ const protect=initial.tree.controls.find(c=>c.name==='Protect')
+ assert(protect)
+ await send('click',{window,id:protect.id})
+ try{
+  for(const args of [plain,regions]){
+   const blocked=await capture(args)
+   assert(blocked.isError&&blocked.content.length===1&&blocked.content[0].text.includes('Password field present'))
+  }
+ }finally{await send('click',{window,id:protect.id})}
+ assert(!(await capture(plain)).isError)
+ console.log('PASS capture backend, annotation fallback and live password checks')
  const group=await call('tools/call',{name:'qi_batch',arguments:{steps:[{op:'inspect',mode,window,find:'Count'},{op:'status',mode}]}})
  assert(!group.isError&&group.content.length===2)
  if(mode==='background'){
