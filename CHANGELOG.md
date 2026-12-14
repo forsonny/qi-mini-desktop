@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## [0.8.0] - 2026-12-14
+
+### Added
+
+- Capture supports up to eight lossless regions from one window render. Matching requests can omit unchanged images.
+
 ## [0.7.0] - 2026-12-14
 
 ### Added

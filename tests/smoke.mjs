@@ -49,12 +49,31 @@ try{
  const sample='Probe '+Date.now()
  const result=await send('set',{window,id:edit.id,text:sample})
  assert(result.verified&&!result.focusChanged)
+ const regions={op:'capture',mode,window,crops:[...btn.rect,12,60,4,4],changed:true}
+ const capture=args=>call('tools/call',{name:'qi_desktop',arguments:{op:'capture',mode,window,...args}})
+ const first=await capture(regions)
+ assert(!first.isError&&first.content.length===3,first.content.at(-1).text)
+ for(const [i,crop] of [btn.rect,[12,60,4,4]].entries()){
+  assert.equal(first.content[i].data,(await capture({crop})).content[0].data)
+ }
+ const same=await call('tools/call',{name:'qi_batch',arguments:{steps:[regions,regions]}})
+ assert(!same.isError&&same.content.length===2)
+ for(const row of same.content)assert(JSON.parse(row.text).images.every(i=>i.unchanged))
+ for(const bad of [{crops:[1,2]},{crops:[0,0,1,1,2,3,0,8]},{crops:[0,0,9999,9999]},{...regions,ocr:true},{...regions,crop:btn.rect}]){
+  assert((await capture(bad)).isError)
+ }
  const click=await send('click',{window,id:btn.id})
  assert(!click.focusChanged)
  const delta=await send('inspect',{...opts,changed:true})
  assert(delta.tree.delta)
  assert(delta.tree.controls.some(c=>c.value===sample))
  assert(delta.tree.controls.some(c=>c.name.startsWith('Count')&&c.name!==btn.name))
+ const update=await capture(regions)
+ assert.equal(update.content.length,2)
+ assert.deepEqual(JSON.parse(update.content[1].text).images.map(i=>i.unchanged),[false,true])
+ assert.notEqual(update.content[0].data,first.content[0].data)
+ assert.equal(update.content[0].data,(await capture({crop:btn.rect})).content[0].data)
+ console.log('PASS same-frame crops, byte parity, change detection and invalid requests')
  const shot=await send('capture',{window,annotate:true,crop:[0,0,320,170]})
  assert.equal(shot.image.width,320)
  const group=await call('tools/call',{name:'qi_batch',arguments:{steps:[{op:'inspect',mode,window,find:'Count'},{op:'status',mode}]}})

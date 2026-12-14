@@ -51,16 +51,34 @@ public static void Pointer(IntPtr h,int[] path,System.Threading.EventWaitHandle 
 public static byte[] Region(IntPtr h,int width,int height,int[] v){
     if(v.Length!=4||v[0]<0||v[1]<0||v[2]<1||v[3]<1||v[0]>width-v[2]||v[1]>height-v[3]||(long)v[2]*v[3]>1000000)
         throw new ArgumentException("Invalid watch rectangle");
-    using(var bmp=QiNative.Capture(h,width,height)){
-        var rect=new System.Drawing.Rectangle(v[0],v[1],v[2],v[3]);
-        var bits=bmp.LockBits(rect,System.Drawing.Imaging.ImageLockMode.ReadOnly,bmp.PixelFormat);
-        try{
-            int stride=v[2]*4;
-            byte[] data=new byte[stride*v[3]];
-            for(int y=0;y<v[3];y++)Marshal.Copy(IntPtr.Add(bits.Scan0,bits.Stride*y),data,stride*y,stride);
-            return data;
-        }finally{bmp.UnlockBits(bits);}
+    using(var bmp=QiNative.Capture(h,width,height))
+        return Pixels(bmp,new System.Drawing.Rectangle(v[0],v[1],v[2],v[3]));
+}
+static byte[] Pixels(System.Drawing.Bitmap bmp,System.Drawing.Rectangle rect){
+    var bits=bmp.LockBits(rect,System.Drawing.Imaging.ImageLockMode.ReadOnly,bmp.PixelFormat);
+    try{
+        int stride=rect.Width*4;
+        byte[] data=new byte[stride*rect.Height];
+        for(int y=0;y<rect.Height;y++)Marshal.Copy(IntPtr.Add(bits.Scan0,bits.Stride*y),data,stride*y,stride);
+        return data;
+    }finally{bmp.UnlockBits(bits);}
+}
+// The worker serializes requests. Reuse only the encoding buffer, never a frame.
+static readonly System.IO.MemoryStream png=new System.IO.MemoryStream();
+public static string Encode(System.Drawing.Bitmap bmp,int limit){
+    png.SetLength(0);
+    try{
+        bmp.Save(png,System.Drawing.Imaging.ImageFormat.Png);
+        return png.Length>limit ? null : Convert.ToBase64String(png.GetBuffer(),0,(int)png.Length);
+    }finally{
+        Array.Clear(png.GetBuffer(),0,(int)png.Length);
+        png.SetLength(0);
+        if(png.Capacity>limit*2)png.Capacity=0;
     }
+}
+public static string Fingerprint(System.Drawing.Bitmap bmp,System.Drawing.Rectangle rect){
+    using(var sha=System.Security.Cryptography.SHA256.Create())
+        return Convert.ToBase64String(sha.ComputeHash(Pixels(bmp,rect)));
 }
 public static bool Different(byte[] a,byte[] b){
     for(int i=0;i<a.Length;i++)if(a[i]!=b[i])return true;
@@ -172,10 +190,36 @@ function Capture-Window($handle,$bounds,$req,$tree) {
     $g.DrawString("$i",[Drawing.SystemFonts]::DefaultFont,[Drawing.Brushes]::Yellow,[float]$r[0],[float]$r[1])
    }}finally{$g.Dispose()}
   }
+  if($req.crops){
+   $v=[int[]]$req.crops
+   if($v.Length -gt 32 -or $v.Length%4){throw 'Expected 1-8 rectangles'}
+   $total=0L
+   for($i=0;$i -lt $v.Length;$i+=4){
+    $rect=[Drawing.Rectangle]::new($v[$i],$v[$i+1],$v[$i+2],$v[$i+3])
+    $total+=[long]$rect.Width*$rect.Height
+    if($rect.X -lt 0 -or $rect.Y -lt 0 -or $rect.Width -lt 1 -or $rect.Height -lt 1 -or $rect.X -gt $bmp.Width-$rect.Width -or $rect.Y -gt $bmp.Height-$rect.Height -or $total -gt 1000000){throw 'Invalid crops or more than one million pixels'}
+    $item=@{width=$rect.Width;height=$rect.Height;scale=1}
+    if($req.changed){
+     $item.digest=[Qi.Focus]::Fingerprint($bmp,$rect)
+     $item.unchanged=[bool]($req.previous -and $req.previous[$i/4] -ceq $item.digest)
+    }
+    if(!$item.unchanged){
+     $cut=$bmp.Clone($rect,$bmp.PixelFormat)
+     try{$item.base64=[Qi.Focus]::Encode($cut,$MaxScreenshotPngBytes)}finally{$cut.Dispose()}
+     if(!$item.base64){throw 'Region too large for lossless capture. Request a smaller region.'}
+    }
+    $item
+   }
+   return
+  }
   if($req.crop){
    $v=$req.crop
    if($v.Count -ne 4 -or $v[0] -lt 0 -or $v[1] -lt 0 -or $v[2] -le 0 -or $v[3] -le 0 -or $v[0]+$v[2] -gt $bmp.Width -or $v[1]+$v[3] -gt $bmp.Height){throw 'Invalid crop'}
    $cut=$bmp.Clone([Drawing.Rectangle]::new($v[0],$v[1],$v[2],$v[3]),$bmp.PixelFormat);$bmp.Dispose();$bmp=$cut
+   if([long]$bmp.Width*$bmp.Height*4 -le $MaxScreenshotPngBytes){
+    $encoded=[Qi.Focus]::Encode($bmp,$MaxScreenshotPngBytes)
+    if($encoded){return @{width=$bmp.Width;height=$bmp.Height;scale=1;base64=$encoded}}
+   }
   }
   $image=Get-OrcaBoundedScreenshotPayload $bmp
   if(!$image.base64){throw 'Capture too large'}
@@ -308,8 +352,9 @@ function Select-ExplorerItem($element,$window,$before){
 function Invoke-Qi($req) {
  $mode=if($req.mode){[string]$req.mode}else{'background'}
  if($mode -notin 'child','background','virtual','physical' -or (($mode -eq 'child') -ne ($ChildId -gt 0))){throw 'Session mode mismatch'}
- if($req.op -eq 'status'){return @{session=$session;mode=$mode;paused=[bool]($paused -and $paused.WaitOne(0));childBatch=[bool]$ChildId;version='0.7.0'}}
+ if($req.op -eq 'status'){return @{session=$session;mode=$mode;paused=[bool]($paused -and $paused.WaitOne(0));childBatch=[bool]$ChildId;multiCrop=$true;version='0.8.0'}}
  Assert-Running
+ if($req.op -eq 'regions'){$req.op='capture'}
  if($req.op -eq 'windows'){
   $wins=@(foreach($n in [QiNative]::Windows()){try{$w=Read-Window $n;if(!$req.find -or "$($w.app) $($w.title)".IndexOf([string]$req.find,[StringComparison]::OrdinalIgnoreCase) -ge 0){$w}}catch{continue}})
   return @{session=$session;windows=$wins}
@@ -337,7 +382,8 @@ function Invoke-Qi($req) {
   if($req.op -eq 'capture'){
    if([QiNative]::IsIconic($h)){throw 'Restore the target first'}
    if($root.FindFirst([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::IsPasswordProperty,$true))){throw 'Password field present'}
-   $response.image=Capture-Window $h $bounds $req $response.tree
+   if($req.crops){$response.images=@(Capture-Window $h $bounds $req $response.tree)}
+   else{$response.image=Capture-Window $h $bounds $req $response.tree}
   }
   return $response
  }
@@ -583,12 +629,18 @@ function Answer-Qi([string]$line){
    }
    $rows=[Collections.Generic.List[object]]::new()
    $foreground=Get-ForegroundRoot
+   $digests=@{}
    foreach($step in $request.steps){
     if(!$ChildId -and $step.mode -and $step.mode -ne 'background'){throw 'Background batch only'}
     if((Get-ForegroundRoot) -ne $foreground){
      $rows.Add(@{error='Foreground changed. Stop and check.'});break
     }
+    if($step.crops -and $step.changed){
+     $key=$step.window+':'+($step.crops -join ',')
+     if($digests.ContainsKey($key)){$step|Add-Member NoteProperty previous $digests[$key] -Force}
+    }
     try{$row=Invoke-Qi $step}catch{$row=@{error=$_.Exception.Message;line=$_.InvocationInfo.ScriptLineNumber}}
+    if($step.crops -and $step.changed -and $row.images){$digests[$key]=@($row.images.digest)}
     $rows.Add($row)
     if($row.error -or $row.warning -or ($ChildId -and $row.focusChanged)){break}
    }
