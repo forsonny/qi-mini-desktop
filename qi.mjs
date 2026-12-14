@@ -17,8 +17,8 @@ const fields={
 }
 const spec={type:'object',properties:fields,required:['op'],additionalProperties:false}
 const tools=[
- {name:'qi_desktop',description:'Qi Mini Desktop for native Windows UI. Default background. Get a window token with windows. Default to compound background set/click using find for an exact unique name or automation ID, or an inspected id. Set verifies the value. Click returns observedName when available. Supply expect to verify the resulting name. Use qi_batch for related steps. Child uses a separate signed-in viewer. Physical requires explicit user approval and a local confirmation. at/to are window pixels. Capture may contain private content. Never use for credentials. Inspect effects not already verified.',inputSchema:spec},
- {name:'qi_batch',description:'Default to one batch for related background actions. Use set and click with find or id. Supply expect for a known resulting click name. Run up to 8 background or child operations sequentially. Stops on error or warning. No automatic retry or rollback.',inputSchema:{type:'object',properties:{steps:{type:'array',items:spec,minItems:1,maxItems:8}},required:['steps'],additionalProperties:false}}
+ {name:'qi_desktop',description:'Qi Mini Desktop for native Windows UI. Default background. Get a window token with windows. For preferChildFor actions use a separately authorized child instance with fresh tokens and controls. Stop on warnings. Never replay sent actions. Default to compound background set/click using find for an exact unique name or automation ID, or an inspected id. Set verifies the value. Click returns observedName when available. Supply expect to verify the resulting name. Use qi_batch for related steps. Child uses a separate signed-in viewer. Physical requires explicit user approval and a local confirmation. at/to are window pixels. Capture may contain private content. Never use for credentials. Inspect effects not already verified.',inputSchema:spec},
+ {name:'qi_batch',description:'Default to one batch for related background actions. Use set and click with find or id. Supply expect for a known resulting click name. Run up to 8 background or child operations sequentially. Check preferChildFor before batching. Stops on error or warning. No automatic retry or rollback.',inputSchema:{type:'object',properties:{steps:{type:'array',items:spec,minItems:1,maxItems:8}},required:['steps'],additionalProperties:false}}
 ]
 let worker,localSession
 const cache=new Map()
@@ -117,7 +117,7 @@ async function batch(steps){
 }
 async function rpc(m){
  const response={jsonrpc:'2.0',id:m.id}
- if(m.method==='initialize')response.result={protocolVersion:['2024-11-05','2025-03-26','2025-06-18','2025-11-25'].includes(m.params.protocolVersion)?m.params.protocolVersion:'2025-06-18',capabilities:{tools:{}},serverInfo:{name:'qi-mini-desktop',version:'0.4.0'}}
+ if(m.method==='initialize')response.result={protocolVersion:['2024-11-05','2025-03-26','2025-06-18','2025-11-25'].includes(m.params.protocolVersion)?m.params.protocolVersion:'2025-06-18',capabilities:{tools:{}},serverInfo:{name:'qi-mini-desktop',version:'0.5.0'}}
  else if(m.method==='tools/list')response.result={tools}
  else if(m.method==='ping')response.result={}
  else if(m.method==='tools/call'){
@@ -150,7 +150,7 @@ try{
   const p=spawn(join(root,'bin','QiMini.exe'),[],{detached:true,stdio:'ignore'})
   p.unref()
  }else if(!cmd||cmd==='--help'){
-  console.log('Qi Mini Desktop 0.4.0 | setup | open | mcp | json (stdin) | '+operations.join(' ')+'\n--mode background|child|physical --window TOKEN --id ID --at X,Y --out NEW.png')
+  console.log('Qi Mini Desktop 0.5.0 | setup | open | mcp | json (stdin) | '+operations.join(' ')+'\n--mode background|child|physical --window TOKEN --id ID --at X,Y --out NEW.png')
  }else{
   let q={op:cmd},out
   if(cmd==='json')q=JSON.parse(readFileSync(0,'utf8'))

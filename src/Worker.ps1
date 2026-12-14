@@ -4,6 +4,24 @@ $base=Split-Path $PSScriptRoot
 Add-Type -Path "$base\bin\QiNative.dll"
 [void][QiNative]::SetProcessDPIAware()
 . "$base\bin\OrcaLibrary.ps1"
+Add-Type -Namespace Qi -Name Focus -MemberDefinition @'
+[DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr h, uint flag);
+[DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+[DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern IntPtr FindWindowEx(IntPtr parent,IntPtr after,string cls,IntPtr title);
+[StructLayout(LayoutKind.Sequential)] struct InputInfo { public uint size,time; }
+[DllImport("user32.dll")] static extern bool GetLastInputInfo(ref InputInfo info);
+public static long LastInput(){
+    var info=new InputInfo{size=(uint)Marshal.SizeOf(typeof(InputInfo))};
+    return GetLastInputInfo(ref info)?(long)info.time:-1;
+}
+'@
+$focusDir=Join-Path $env:LOCALAPPDATA 'QiMiniDesktop\focus-v1'
+function Get-ForegroundRoot([IntPtr]$fg=[QiNative]::GetForegroundWindow()) {
+ if($fg -eq [IntPtr]::Zero){return $fg}
+ $top=[Qi.Focus]::GetAncestor($fg,2)
+ if($top -eq [IntPtr]::Zero){return $fg}
+ $top
+}
 $session=(Get-Process -Id $PID).SessionId
 if($ChildId -and ($session -ne $ChildId -or $session -eq $ParentSession -or $Channel -notmatch '^QiMini-[a-f0-9]{32}$')){throw 'Wrong child session'}
 $BlockedAppFragments+=@('credentialui','credential dialog','windows security','logonui','consent','qi mini desktop','keepass','password manager')
@@ -20,7 +38,25 @@ function Read-Window([long]$Number) {
  if(!$title){throw 'Missing window'}
  Assert-OrcaProcessAllowed $p
  foreach($word in $BlockedAppFragments){if($title.ToLowerInvariant().Contains($word)){throw 'Protected window'}}
- [pscustomobject]@{window="$session-$($p.Id)-$($p.StartTime.Ticks)-$Number";app=$p.ProcessName;title=$title;focused=([QiNative]::GetForegroundWindow() -eq $handle)}
+ $app=$p.ProcessName
+ if($app -eq 'ApplicationFrameHost'){
+  $core=[Qi.Focus]::FindWindowEx($handle,[IntPtr]::Zero,'Windows.UI.Core.CoreWindow',[IntPtr]::Zero)
+  if($core -ne [IntPtr]::Zero){
+   $hosted=Get-Process -Id ([QiNative]::Owner($core)) -ErrorAction Stop
+   if($hosted.SessionId -ne $session){throw 'Wrong session'}
+   Assert-OrcaProcessAllowed $hosted
+   $app=$hosted.ProcessName
+  }
+ }
+ $w=[pscustomobject]@{window="$session-$($p.Id)-$($p.StartTime.Ticks)-$Number";app=$p.ProcessName;title=$title;focused=((Get-ForegroundRoot) -eq $handle)}
+ if($app -ne $p.ProcessName){$w|Add-Member NoteProperty hostedApp $app}
+ if(!$ChildId -and $app -ne 'ApplicationFrameHost' -and $app -match '^[a-z0-9_. -]+$'){
+  $risk=@(foreach($op in 'click','invoke','select','toggle','scroll','set'){
+   if([IO.File]::Exists("$focusDir\$app.$op")){$op}
+  })
+  if($risk.Count){$w|Add-Member NoteProperty preferChildFor $risk}
+ }
+ $w
 }
 $handles=@{}
 function Read-Controls($root,$bounds,$req) {
@@ -97,10 +133,29 @@ function Confirm-Physical($window,$req){
  $choice=[Windows.Forms.MessageBox]::Show($prompt,'Qi Mini Desktop | Physical control',[Windows.Forms.MessageBoxButtons]::YesNo,[Windows.Forms.MessageBoxIcon]::Warning,[Windows.Forms.MessageBoxDefaultButton]::Button2)
  if($choice -ne 'Yes'){throw 'Physical control declined'}
 }
+function Select-ExplorerItem($element,$window,$before){
+ $shell=New-Object -ComObject Shell.Application
+ $views=@($shell.Windows()|Where-Object {$_.HWND -eq $window.ToInt64()})
+ if($views.Count -ne 1){throw 'Explorer view is ambiguous'}
+ $doc=$views[0].Document
+ $folder=$doc.Folder
+ $name=$element.Current.Name
+ if(!$folder.Self.IsFileSystem -or !$name -or $name -match '[\\/:]' -or $name -in '.','..'){throw 'Expected a file in a folder'}
+ $list=[Windows.Automation.TreeWalker]::ControlViewWalker.GetParent($element)
+ $same=$list.FindAll([Windows.Automation.TreeScope]::Children,[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,$name))
+ if($same.Count -ne 1){throw 'Explorer item is ambiguous'}
+ $item=$folder.ParseName($name)
+ if(!$item -or $item.Name -cne $name -or $doc.Folder.Self.Path -cne $folder.Self.Path -or $element.Current.Name -cne $name){throw 'Explorer item changed or unavailable'}
+ $selection=$element.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern)
+ Assert-Running
+ if((Get-ForegroundRoot) -ne $before){throw 'Foreground changed. Stop and check.'}
+ $doc.SelectItem($item,5)
+ $selection
+}
 function Invoke-Qi($req) {
  $mode=if($req.mode){[string]$req.mode}else{'background'}
  if($mode -notin 'child','background','physical' -or (($mode -eq 'child') -ne ($ChildId -gt 0))){throw 'Session mode mismatch'}
- if($req.op -eq 'status'){return @{session=$session;mode=$mode;paused=[bool]($paused -and $paused.WaitOne(0));version='0.4.0'}}
+ if($req.op -eq 'status'){return @{session=$session;mode=$mode;paused=[bool]($paused -and $paused.WaitOne(0));version='0.5.0'}}
  Assert-Running
  if($req.op -eq 'windows'){
   $wins=@(foreach($n in [QiNative]::Windows()){try{$w=Read-Window $n;if(!$req.find -or "$($w.app) $($w.title)".IndexOf([string]$req.find,[StringComparison]::OrdinalIgnoreCase) -ge 0){$w}}catch{continue}})
@@ -124,6 +179,7 @@ function Invoke-Qi($req) {
  }
  if($req.op -in 'inspect','capture'){
   $response=@{window=$w.window;title=$w.title;bounds=$bounds;focused=$w.focused}
+  if($w.preferChildFor){$response.preferChildFor=$w.preferChildFor}
   if($req.op -eq 'inspect' -or $req.annotate){$response.tree=Read-Controls $root $bounds $req}
   if($req.op -eq 'capture'){
    if([QiNative]::IsIconic($h)){throw 'Restore the target first'}
@@ -141,7 +197,13 @@ function Invoke-Qi($req) {
  Assert-Running
  if((Read-Window $h.ToInt64()).window -cne $req.window){throw 'Target changed'}
  $sync=$false
- $before=[QiNative]::GetForegroundWindow()
+ $selection=$null
+ $before=Get-ForegroundRoot
+ if($mode -eq 'background' -and $before -ne $h -and $w.preferChildFor -contains $req.op){
+  return @{error='Action withheld to preserve focus. Use a separately authorized child window.';sent=$false;recommendedMode='child'}
+ }
+ $previousOwner=[QiNative]::Owner($before)
+ $inputTime=[Qi.Focus]::LastInput()
  if($semantic){
   $el=$null
   if($byName){
@@ -168,11 +230,14 @@ function Invoke-Qi($req) {
   }
   if(!$el -or !$el.Current.IsEnabled -or (Test-OrcaSensitiveElement $el)){throw 'Control missing, disabled or protected'}
   Assert-Running
-  if($mode -eq 'background' -and $before -ne [QiNative]::GetForegroundWindow()){throw 'Foreground changed. Stop and check.'}
+  if($mode -eq 'background' -and $before -ne (Get-ForegroundRoot)){throw 'Foreground changed. Stop and check.'}
   $handle=[IntPtr]$el.Current.NativeWindowHandle
   $native=[QiNative]::Pattern($h,$handle)
   if($native -eq "Protected"){throw "Protected field"}
-  if(($native -eq "Value" -and $req.op -eq "set") -or ($native -in "Invoke","Toggle" -and $req.op -in "click",$native)){
+  if($mode -eq 'background' -and $w.app -eq 'explorer' -and $req.op -eq 'select' -and $el.Current.ClassName -eq 'UIItem' -and [Windows.Automation.TreeWalker]::ControlViewWalker.GetParent($el).Current.ClassName -eq 'UIItemsView'){
+   $selection=Select-ExplorerItem $el $h $before
+   $sync=$true
+  }elseif(($native -eq "Value" -and $req.op -eq "set") -or ($native -in "Invoke","Toggle" -and $req.op -in "click",$native)){
    $sync=$mode -eq 'background'
    [QiNative]::ControlAction($h,$handle,$native,$req.text)
   }else{switch($req.op){
@@ -228,8 +293,9 @@ function Invoke-Qi($req) {
  $wait=[Diagnostics.Stopwatch]::StartNew()
  if(!$sync -and !($mode -eq 'background' -and ($req.op -eq 'set' -or $req.expect))){Start-Sleep -Milliseconds 100}
  do{
-  $changed=$changed -or $before -ne [QiNative]::GetForegroundWindow()
-  if($req.op -eq 'set'){
+  $changed=$changed -or $before -ne (Get-ForegroundRoot)
+  if($selection){$verified=$selection.Current.IsSelected}
+  elseif($req.op -eq 'set'){
    $verified=if($native -eq "Value" -and $el.Current.ControlType.ProgrammaticName -eq "ControlType.Pane"){$el.Current.Name -ceq $req.text}else{(Get-OrcaValueText $el) -ceq $req.text}
   }elseif($mode -eq 'background' -and $req.op -eq 'click'){
    try{
@@ -243,12 +309,37 @@ function Invoke-Qi($req) {
   if($mode -ne 'background' -or $verified -or $changed -or $wait.ElapsedMilliseconds -ge 100){break}
   Start-Sleep -Milliseconds 10
  }while($true)
- $changed=$changed -or $before -ne [QiNative]::GetForegroundWindow()
+ $changed=$changed -or $before -ne (Get-ForegroundRoot)
  $out=@{sent=$req.op;mode=$mode;focusChanged=$changed;verified=$verified}
  if($null -ne $observed){$out.observedName=$observed.Substring(0,[Math]::Min(180,$observed.Length))}
  if($mode -eq 'background' -and $req.op -eq 'set' -and !$verified){$out.warning='Value not confirmed. Stop and check.'}
  if($req.expect -and !$verified){$out.warning='Expected name not observed. Check the control before continuing.'}
- if($mode -eq 'background' -and $changed){$out.warning='Foreground changed. Stop and check.'}
+ if($selection){
+  $out.method='Explorer.SelectItem'
+  if(!$verified){$out.warning='Selection not confirmed. Stop and check.'}
+ }
+ if($mode -eq 'background' -and $changed){
+  $out.warning='Foreground changed. Stop and check.'
+  if($before -ne [IntPtr]::Zero -and $before -ne $h -and (Get-ForegroundRoot) -eq $h){
+   $app=if($w.hostedApp){$w.hostedApp}else{$w.app}
+   $out.recommendedMode='child'
+   $out.focusRestored=$false
+   if($inputTime -ge 0 -and $previousOwner -gt 4 -and [QiNative]::Owner($before) -eq $previousOwner -and
+      [Qi.Focus]::IsWindowVisible($before) -and ![QiNative]::IsIconic($before) -and
+      (Get-ForegroundRoot) -eq $h -and [Qi.Focus]::LastInput() -eq $inputTime){
+    [void][OrcaDesktopWin32]::SetForegroundWindow($before)
+    $out.focusRestored=(Get-ForegroundRoot) -eq $before
+   }
+   if($app -ne 'ApplicationFrameHost' -and $app -match '^[a-z0-9_. -]+$'){
+    try{
+     [void][IO.Directory]::CreateDirectory($focusDir)
+     $actions=if($req.op -in 'click','invoke'){'click','invoke'}else{$req.op}
+     foreach($op in $actions){[IO.File]::Open("$focusDir\$app.$op",'OpenOrCreate','Write','Read').Dispose()}
+     $out.remembered=$true
+    }catch{$out.remembered=$false}
+   }
+  }
+ }
  $out
 }
 function Answer-Qi([string]$line){
@@ -259,10 +350,10 @@ function Answer-Qi([string]$line){
   $request=$line|ConvertFrom-Json
   if(!$ChildId -and $request.steps){
    $rows=[Collections.Generic.List[object]]::new()
-   $foreground=[QiNative]::GetForegroundWindow()
+   $foreground=Get-ForegroundRoot
    foreach($step in $request.steps){
     if($step.mode -and $step.mode -ne 'background'){throw 'Background batch only'}
-    if([QiNative]::GetForegroundWindow() -ne $foreground){
+    if((Get-ForegroundRoot) -ne $foreground){
      $rows.Add(@{error='Foreground changed. Stop and check.'});break
     }
     try{$row=Invoke-Qi $step}catch{$row=@{error=$_.Exception.Message;line=$_.InvocationInfo.ScriptLineNumber}}
@@ -275,6 +366,7 @@ function Answer-Qi([string]$line){
  }catch{ConvertTo-Json -InputObject @{error=$_.Exception.Message;line=$_.InvocationInfo.ScriptLineNumber} -Compress}
  finally{if($held){$mutex.ReleaseMutex()}}
 }
+if($MyInvocation.InvocationName -eq '.'){return}
 if(!$ChildId){
  while($null -ne ($line=[Console]::ReadLine())){[Console]::WriteLine((Answer-Qi $line));[Console]::Out.Flush()}
 }else{

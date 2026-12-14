@@ -8,6 +8,7 @@ try{
  if(!$fixture.WaitForInputIdle(5000)){throw 'Test window unavailable'}
  node tests\smoke.mjs
  if($LASTEXITCODE){throw 'MCP smoke failed'}
+ & "$PSScriptRoot\Test-Focus.ps1" $fixture.MainWindowHandle
 }finally{
  if($fixture -and !$fixture.HasExited){
   [void]$fixture.CloseMainWindow()

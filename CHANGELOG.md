@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+## [0.5.0] - 2026-12-14
+
+### Added
+
+- Background actions record per-app focus conflicts and withhold affected operations on unfocused windows. Results recommend a separately authorized child instance.
+- Qi attempts to restore the previous foreground window when the target takes focus and the input and window checks pass.
+
+### Fixed
+
+- Foreground checks recognize nested Windows controls and identify hosted apps separately.
+- Background selection in supported File Explorer lists uses the shell selection API and verifies the selected item.
+
 ## [0.4.0] - 2026-12-14
 
 ### Added
