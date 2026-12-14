@@ -4,7 +4,7 @@ $base=Split-Path $PSScriptRoot
 Add-Type -Path "$base\bin\QiNative.dll"
 [void][QiNative]::SetProcessDPIAware()
 . "$base\bin\OrcaLibrary.ps1"
-Add-Type -ReferencedAssemblies System.Drawing -Namespace Qi -Name Focus -MemberDefinition @'
+Add-Type -ReferencedAssemblies System.Drawing,"$base\bin\QiNative.dll" -Namespace Qi -Name Focus -MemberDefinition @'
 [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr h, uint flag);
 [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
 [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern IntPtr FindWindowEx(IntPtr parent,IntPtr after,string cls,IntPtr title);
@@ -12,6 +12,60 @@ Add-Type -ReferencedAssemblies System.Drawing -Namespace Qi -Name Focus -MemberD
 [DllImport("user32.dll")] public static extern bool ScreenToClient(IntPtr h,ref System.Drawing.Point p);
 [DllImport("user32.dll")] public static extern bool IsWindowEnabled(IntPtr h);
 [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h,uint msg,IntPtr w,IntPtr l);
+[DllImport("user32.dll")] static extern bool SetCursorPos(int x,int y);
+[DllImport("user32.dll")] static extern void mouse_event(uint flags,uint x,uint y,uint data,UIntPtr extra);
+[DllImport("user32.dll")] static extern bool GetCursorPos(out System.Drawing.Point p);
+[DllImport("user32.dll")] static extern IntPtr SendMessageTimeout(IntPtr h,uint msg,IntPtr w,IntPtr l,uint flags,uint ms,out IntPtr result);
+public static bool Ready(IntPtr h,int delay){
+    System.Threading.Thread.Sleep(delay);
+    IntPtr result;
+    return SendMessageTimeout(h,0,IntPtr.Zero,IntPtr.Zero,2,80,out result)!=IntPtr.Zero;
+}
+static void CheckPoint(IntPtr h,int x,int y,System.Threading.EventWaitHandle pause){
+    if(pause.WaitOne(0)||QiNative.GetAsyncKeyState(27)<0||GetAncestor(QiNative.GetForegroundWindow(),2)!=h||!QiNative.Hit(h,x,y))
+        throw new InvalidOperationException("Pointer target changed or paused. Inspect the result.");
+}
+public static void Pointer(IntPtr h,int[] path,System.Threading.EventWaitHandle pause){
+    int x=path[0],y=path[1];
+    CheckPoint(h,x,y,pause);
+    if(QiNative.GetAsyncKeyState(1)<0||!SetCursorPos(x,y))throw new InvalidOperationException("Pointer unavailable");
+    CheckPoint(h,x,y,pause);
+    System.Drawing.Point p;
+    if(!GetCursorPos(out p)||p.X!=x||p.Y!=y)throw new InvalidOperationException("Pointer moved");
+    mouse_event(2,0,0,0,UIntPtr.Zero);
+    try{
+        System.Threading.Thread.Sleep(12);
+        for(int i=2;i<path.Length;i+=2){
+            int dx=path[i]-x,dy=path[i+1]-y;
+            int steps=Math.Min(32,Math.Max(1,(Math.Max(Math.Abs(dx),Math.Abs(dy))+7)/8));
+            for(int j=1;j<=steps;j++){
+                int a=x+dx*j/steps,b=y+dy*j/steps;
+                CheckPoint(h,a,b,pause);
+                if(!SetCursorPos(a,b))throw new InvalidOperationException("Drag interrupted");
+                System.Threading.Thread.Sleep(4);
+            }
+            x=path[i];y=path[i+1];
+        }
+    }finally{mouse_event(4,0,0,0,UIntPtr.Zero);}
+}
+public static byte[] Region(IntPtr h,int width,int height,int[] v){
+    if(v.Length!=4||v[0]<0||v[1]<0||v[2]<1||v[3]<1||v[0]>width-v[2]||v[1]>height-v[3]||(long)v[2]*v[3]>1000000)
+        throw new ArgumentException("Invalid watch rectangle");
+    using(var bmp=QiNative.Capture(h,width,height)){
+        var rect=new System.Drawing.Rectangle(v[0],v[1],v[2],v[3]);
+        var bits=bmp.LockBits(rect,System.Drawing.Imaging.ImageLockMode.ReadOnly,bmp.PixelFormat);
+        try{
+            int stride=v[2]*4;
+            byte[] data=new byte[stride*v[3]];
+            for(int y=0;y<v[3];y++)Marshal.Copy(IntPtr.Add(bits.Scan0,bits.Stride*y),data,stride*y,stride);
+            return data;
+        }finally{bmp.UnlockBits(bits);}
+    }
+}
+public static bool Different(byte[] a,byte[] b){
+    for(int i=0;i<a.Length;i++)if(a[i]!=b[i])return true;
+    return false;
+}
 [StructLayout(LayoutKind.Sequential)] struct InputInfo { public uint size,time; }
 [DllImport("user32.dll")] static extern bool GetLastInputInfo(ref InputInfo info);
 public static long LastInput(){
@@ -36,7 +90,8 @@ function Assert-Running {
 }
 function Read-Window([long]$Number) {
  $handle=[IntPtr]$Number
- $p=Get-Process -Id ([QiNative]::Owner($handle)) -ErrorAction Stop
+ $owner=[QiNative]::Owner($handle)
+ $p=if($ChildId){[Diagnostics.Process]::GetProcessById($owner)}else{Get-Process -Id $owner -ErrorAction Stop}
  if($p.ProcessName -in "QiMini","ChildSwitch" -or $p.SessionId -ne $session -or $p.Id -le 4){throw 'Wrong session'}
  $title=[QiNative]::Title($handle)
  if(!$title){throw 'Missing window'}
@@ -63,6 +118,7 @@ function Read-Window([long]$Number) {
  $w
 }
 $handles=@{}
+$timings=@{}
 function Read-Controls($root,$bounds,$req) {
  $walker=[Windows.Automation.TreeWalker]::ControlViewWalker
  $queue=[Collections.Queue]::new()
@@ -252,7 +308,7 @@ function Select-ExplorerItem($element,$window,$before){
 function Invoke-Qi($req) {
  $mode=if($req.mode){[string]$req.mode}else{'background'}
  if($mode -notin 'child','background','virtual','physical' -or (($mode -eq 'child') -ne ($ChildId -gt 0))){throw 'Session mode mismatch'}
- if($req.op -eq 'status'){return @{session=$session;mode=$mode;paused=[bool]($paused -and $paused.WaitOne(0));version='0.6.0'}}
+ if($req.op -eq 'status'){return @{session=$session;mode=$mode;paused=[bool]($paused -and $paused.WaitOne(0));childBatch=[bool]$ChildId;version='0.7.0'}}
  Assert-Running
  if($req.op -eq 'windows'){
   $wins=@(foreach($n in [QiNative]::Windows()){try{$w=Read-Window $n;if(!$req.find -or "$($w.app) $($w.title)".IndexOf([string]$req.find,[StringComparison]::OrdinalIgnoreCase) -ge 0){$w}}catch{continue}})
@@ -303,7 +359,17 @@ function Invoke-Qi($req) {
  }
  $previousOwner=[QiNative]::Owner($before)
  $inputTime=[Qi.Focus]::LastInput()
+ $visual=$false
  $appVerified=$false
+ $childCheck=$ChildId -and ($req.expect -or $req.watch -or $req.op -eq 'set')
+ if($ChildId){
+  $timingKey="$($w.app).$($req.op)"
+  $delay=if($timings[$timingKey]){$timings[$timingKey]}else{16}
+  if($req.watch){
+   if([QiNative]::IsIconic($h) -or $root.FindFirst([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::IsPasswordProperty,$true))){throw 'Cannot watch a minimized or protected window'}
+   $priorPixels=[Qi.Focus]::Region($h,$bounds.width,$bounds.height,$req.watch)
+  }
+ }
  if($mode -eq 'virtual'){
   Send-VirtualPointer $req $bounds $h $root $before
  }elseif($req.op -eq 'photoshopSelect'){
@@ -373,7 +439,13 @@ function Invoke-Qi($req) {
    switch($req.op){
     'click' {
      $count=if($req.count -eq 2){2}else{1}
-     Send-OrcaMouseClick $h $point.x $point.y $req.button $count $req.modifiers
+     if($ChildId -and $req.expect){
+      $el=[Windows.Automation.AutomationElement]::FromPoint([Windows.Point]::new($point.x,$point.y))
+      if(!$el -or $el.Current.ProcessId -ne [QiNative]::Owner($h) -or (Test-OrcaSensitiveElement $el)){throw 'No safe click target'}
+     }
+     if($ChildId -and $count -eq 1 -and !$req.modifiers -and (!$req.button -or $req.button -eq 'left')){
+      [Qi.Focus]::Pointer($h,@($point.x,$point.y),$paused)
+     }else{Send-OrcaMouseClick $h $point.x $point.y $req.button $count $req.modifiers}
     }
     'focus' {if(!(Wait-OrcaWindowFocused $h 400)){throw 'Focus denied'}}
     'move' {[void][OrcaDesktopWin32]::SetCursorPos($point.x,$point.y)}
@@ -383,7 +455,17 @@ function Invoke-Qi($req) {
      $delta=if($req.direction -eq 'up'){120}else{-120}
      [OrcaDesktopWin32]::mouse_event($MouseEvents.Wheel,0,0,$delta,[UIntPtr]::Zero)
     }
-    'drag' {$end=Get-Point $req.to $bounds $h;Send-OrcaDrag $h $point $end}
+    'drag' {
+     $end=Get-Point $req.to $bounds $h
+     if($ChildId){
+      $path=@($point.x,$point.y)
+      for($j=0;$j -lt $req.points.Count;$j+=2){
+       $via=Get-Point @($req.points[$j],$req.points[$j+1]) $bounds $h
+       $path+=@($via.x,$via.y)
+      }
+      [Qi.Focus]::Pointer($h,($path+@($end.x,$end.y)),$paused)
+     }else{Send-OrcaDrag $h $point $end}
+    }
     'type' {Send-OrcaText $h (Get-OrcaRequiredString $req.text 'text')}
     'paste' {Send-OrcaPasteText $h (Get-OrcaRequiredString $req.text 'text')}
     'key' {Send-OrcaKey $h (Get-OrcaRequiredString $req.key 'key')}
@@ -395,13 +477,21 @@ function Invoke-Qi($req) {
  $observed=$null
  $changed=$false
  $wait=[Diagnostics.Stopwatch]::StartNew()
- if(!$sync -and !($mode -eq 'background' -and ($req.op -eq 'set' -or $req.expect))){Start-Sleep -Milliseconds 100}
+ $ready=$true
+ $polls=0
+ if($ChildId){
+  $ready=[Qi.Focus]::Ready($h,$delay)
+ }elseif(!$sync -and !($mode -eq 'background' -and ($req.op -eq 'set' -or $req.expect))){Start-Sleep -Milliseconds 100}
  do{
   $changed=$changed -or $before -ne (Get-ForegroundRoot)
-  if($selection){$verified=$selection.Current.IsSelected}
+  if($ChildId -and $req.watch){
+   if($changed){break}
+   $visual=[Qi.Focus]::Different($priorPixels,[Qi.Focus]::Region($h,$bounds.width,$bounds.height,$req.watch))
+   if($visual){break}
+  }elseif($selection){$verified=$selection.Current.IsSelected}
   elseif($req.op -eq 'set'){
    $verified=if($native -eq "Value" -and $el.Current.ControlType.ProgrammaticName -eq "ControlType.Pane"){$el.Current.Name -ceq $req.text}else{(Get-OrcaValueText $el) -ceq $req.text}
-  }elseif($mode -eq 'background' -and $req.op -eq 'click'){
+  }elseif(($mode -eq 'background' -or ($ChildId -and $req.expect)) -and $req.op -eq 'click'){
    try{
     if($native -eq 'Value' -or (Test-OrcaSensitiveElement $el)){break}
     $observed=[string]$el.Current.Name
@@ -410,13 +500,40 @@ function Invoke-Qi($req) {
    }catch{$observed=$null;break}
   }
   else{break}
-  if($mode -ne 'background' -or $verified -or $changed -or $wait.ElapsedMilliseconds -ge 100){break}
+  if($verified -or $changed){break}
+  if($childCheck){
+   if($wait.ElapsedMilliseconds -ge 800){break}
+   $polls++
+   Assert-Running
+  }elseif($mode -ne 'background' -or $wait.ElapsedMilliseconds -ge 100){break}
   Start-Sleep -Milliseconds 10
  }while($true)
  $changed=$changed -or $before -ne (Get-ForegroundRoot)
  $out=@{sent=$req.op;mode=$mode;focusChanged=$changed;verified=$verified}
  if($null -ne $observed){$out.observedName=$observed.Substring(0,[Math]::Min(180,$observed.Length))}
- if($mode -eq 'background' -and $req.op -eq 'set' -and !$verified){$out.warning='Value not confirmed. Stop and check.'}
+ if($ChildId){
+  if($req.watch){
+   $out.regionChanged=[bool]$visual
+   if(!$visual){$out.warning='No visible change confirmed. Stop and inspect.'}
+  }
+  if($childCheck){
+   $sample=if(!$verified -and !$visual){100}elseif(!$polls){8}else{$delay+10*$polls}
+   $timings[$timingKey]=[int][Math]::Min(100.0,[Math]::Max(8.0,0.65*$delay+0.35*$sample))
+  }
+  if(!$ready -and !$verified -and !$visual){$out.warning='Window response uncertain. Stop and inspect.'}
+  if($changed -and $req.op -ne 'focus'){$out.warning='Child foreground changed. Check windows before continuing.'}
+  if($out.warning -or ($req.expect -and !$verified) -or ($req.op -eq 'set' -and !$verified)){
+   $out.recovery=@{next='windows';retry=$false}
+   $active=Get-ForegroundRoot
+   if($active -ne [IntPtr]::Zero -and [QiNative]::Owner($active) -eq [QiNative]::Owner($h)){
+    try{
+     $live=Read-Window $active.ToInt64()
+     $out.recovery=@{next='inspect';window=$live.window;title=$live.title;retry=$false}
+    }catch{}
+   }
+  }
+ }
+ if($mode -in 'background','child' -and $req.op -eq 'set' -and !$verified){$out.warning='Value not confirmed. Stop and check.'}
  if($req.expect -and !$verified){$out.warning='Expected name not observed. Check the control before continuing.'}
  if($selection){
   $out.method='Explorer.SelectItem'
@@ -457,17 +574,23 @@ function Answer-Qi([string]$line){
   try{$held=$mutex.WaitOne(0)}catch [Threading.AbandonedMutexException]{$held=$true}
   if(!$held){throw 'Desktop busy'}
   $request=$line|ConvertFrom-Json
-  if(!$ChildId -and $request.steps){
+  if($request.steps){
+   if($request.steps.Count -gt 8){throw 'Expected 1-8 steps'}
+   if($ChildId){
+    foreach($s in $request.steps){
+     if($s.mode -ne 'child' -or $s.op -eq 'launch' -or $s.window -cne $request.steps[0].window){throw 'Expected one child window'}
+    }
+   }
    $rows=[Collections.Generic.List[object]]::new()
    $foreground=Get-ForegroundRoot
    foreach($step in $request.steps){
-    if($step.mode -and $step.mode -ne 'background'){throw 'Background batch only'}
+    if(!$ChildId -and $step.mode -and $step.mode -ne 'background'){throw 'Background batch only'}
     if((Get-ForegroundRoot) -ne $foreground){
      $rows.Add(@{error='Foreground changed. Stop and check.'});break
     }
     try{$row=Invoke-Qi $step}catch{$row=@{error=$_.Exception.Message;line=$_.InvocationInfo.ScriptLineNumber}}
     $rows.Add($row)
-    if($row.error -or $row.warning){break}
+    if($row.error -or $row.warning -or ($ChildId -and $row.focusChanged)){break}
    }
    $output=@{rows=$rows.ToArray()}
   }else{$output=Invoke-Qi $request}

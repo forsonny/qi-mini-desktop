@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+## [0.7.0] - 2026-12-14
+
+### Added
+
+- Child clicks support an expected control name. Child input can check a watched region for visual changes. Child drags accept intermediate points.
+- Warnings can identify a window to inspect after interrupted child input.
+
+### Changed
+
+- Compatible child batches execute in one worker request and stop on foreground changes. Child pointer input uses native clicks and continuous drags, with adaptive waiting for checked actions.
+
 ## [0.6.0] - 2026-12-14
 
 ### Added

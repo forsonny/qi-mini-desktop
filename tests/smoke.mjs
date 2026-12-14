@@ -133,6 +133,7 @@ try{
   console.log('PASS virtual move, click, drag, bounds, cross-control drag, mode, batch and Photoshop target guards')
  }
  if(mode==='child'){
+  await send('focus',{window})
   await send('click',{window,at:[btn.rect[0]+25,btn.rect[1]+15]})
   const next=await send('inspect',opts)
   assert(next.tree.controls.some(c=>c.name==='Count '+(Number(btn.name.split(' ')[1]||0)+2)))
@@ -140,6 +141,43 @@ try{
   await send('hotkey',{window,key:'ctrl+a'})
   await send('type',{window,text:'Independent'})
   assert((await send('inspect',opts)).tree.controls.some(c=>c.value==='Independent'))
+  const counter=Number(btn.name.split(' ')[1]||0)+2
+  const point={op:'click',mode,window,at:[btn.rect[0]+25,btn.rect[1]+15]}
+  const batch=steps=>call('tools/call',{name:'qi_batch',arguments:{steps}})
+  const checked=await batch([{...point,expect:'Count '+(counter+1)},{...point,watch:btn.rect}])
+  assert(!checked.isError&&checked.content.length===2,JSON.stringify(checked))
+  assert(JSON.parse(checked.content[0].text).verified)
+  const changed=JSON.parse(checked.content[1].text)
+  assert(changed.regionChanged&&!changed.verified)
+  const missed=await batch([{...point,expect:'Missing'},point])
+  assert(missed.content.length===1&&JSON.parse(missed.content[0].text).warning)
+  assert.equal(JSON.parse(missed.content[0].text).recovery.window,window)
+  const unchanged=await batch([{...point,watch:[12,60,4,4]},point])
+  assert(unchanged.content.length===1&&JSON.parse(unchanged.content[0].text).regionChanged===false)
+  await send('click',{...point,watch:[-1,0,10,10]},true)
+  assert((await send('inspect',opts)).tree.controls.some(c=>c.name==='Count '+(counter+4)))
+  const label=(await send('inspect',{window,find:'QI MINI DESKTOP'})).tree.controls[0]
+  const [x,y]=label.rect
+  const drag={window,at:[x+12,y+12],to:[x+52,y+22]}
+  await send('drag',{...drag,points:[-1,0]},true)
+  await send('drag',{...drag,points:[x+24,y+16,x+40,y+14]})
+  assert((await send('inspect',{window,find:'Drag 12,12 to 52,22'})).tree.controls.length===1)
+  console.log('PASS child expected name, visual change, batch stops and continuous path')
+  if(process.argv.includes('--stress')){
+   const start=performance.now()
+   for(let i=0;i<1000;i+=8){
+    const steps=Array.from({length:8},(_,j)=>({...point,expect:'Count '+(counter+5+i+j)}))
+    const result=await batch(steps)
+    assert(!result.isError&&result.content.length===8,result.content.at(-1).text)
+    result.content.forEach(({text},j)=>{
+     const row=JSON.parse(text)
+     assert(row.verified&&!row.warning&&!row.focusChanged&&row.observedName===steps[j].expect,text)
+    })
+   }
+   const last=await send('inspect',opts)
+   assert(last.tree.controls.some(c=>c.name==='Count '+(counter+1004)))
+   console.log('PASS 1000 consecutive verified clicks in ms',Math.round(performance.now()-start))
+  }
  }
  console.log('PASS',mode,'MCP, targeting, rejection, field, clicks, delta, PNG and batch')
 }finally{client.stdin.end()}

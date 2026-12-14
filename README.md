@@ -25,18 +25,18 @@ Only connect trusted local clients. Read the [security notes](SECURITY.md) befor
 
 Windows PowerShell 5.1 and .NET Framework 4.8 are required. The installer includes a private Node.js runtime. For other versions, use the checksum in the [corresponding release notes](https://github.com/forsonny/qi-mini-desktop/releases).
 
-#### Install the unsigned v0.6.0 MSI
+#### Install the unsigned v0.7.0 MSI
 
-**This installer is unsigned.** Windows may show **Unknown publisher** or **Windows protected your PC**. Only continue if you trust the project and downloaded the MSI from [the official v0.6.0 release](https://github.com/forsonny/qi-mini-desktop/releases/tag/v0.6.0).
+**This installer is unsigned.** Windows may show **Unknown publisher** or **Windows protected your PC**. Only continue if you trust the project and downloaded the MSI from [the official v0.7.0 release](https://github.com/forsonny/qi-mini-desktop/releases/tag/v0.7.0).
 
-1. Download `Qi-Mini-Desktop-0.6.0-win-x64.msi` and its matching `.msi.sha256` file into the same folder. In File Explorer, open the folder containing the download, click the address bar, type `powershell` and press Enter.
+1. Download `Qi-Mini-Desktop-0.7.0-win-x64.msi` and its matching `.msi.sha256` file into the same folder. In File Explorer, open the folder containing the download, click the address bar, type `powershell` and press Enter.
 2. Paste this check into PowerShell. It reads the file without launching it.
 
 ```powershell
-$expected = ([IO.File]::ReadAllText((Get-Item -LiteralPath '.\Qi-Mini-Desktop-0.6.0-win-x64.msi.sha256' -ErrorAction Stop).FullName) -split '\s+')[0]
+$expected = ([IO.File]::ReadAllText((Get-Item -LiteralPath '.\Qi-Mini-Desktop-0.7.0-win-x64.msi.sha256' -ErrorAction Stop).FullName) -split '\s+')[0]
 $sha = [System.Security.Cryptography.SHA256]::Create()
 try {
-    $file = Get-Item -LiteralPath '.\Qi-Mini-Desktop-0.6.0-win-x64.msi' -ErrorAction Stop
+    $file = Get-Item -LiteralPath '.\Qi-Mini-Desktop-0.7.0-win-x64.msi' -ErrorAction Stop
     $hash = $sha.ComputeHash([IO.File]::ReadAllBytes($file.FullName))
     [BitConverter]::ToString($hash).Replace('-', '') -eq $expected
 } finally { $sha.Dispose() }
@@ -118,6 +118,22 @@ node qi.mjs click --mode child --window WINDOW --at 80,120
 
 For JSON input, use `node qi.mjs json` with a single request or a JSON array of one to eight requests on stdin. In MCP, use `qi_desktop` for an object or `qi_batch` with a steps array. Batches stop on errors or warnings. They do not offer rollback or exclusive ownership between commands. One agent should own each interaction sequence.
 
+### Checked child input
+
+Run `node qi.mjs status --mode child`. A worker with `childBatch: true` can execute up to eight same-window steps in one request. Launch stays separate. The client supports ordinary actions on older workers and rejects unsupported checks and paths. Save child work before closing a viewer to load an updated worker.
+
+```powershell
+node qi.mjs click --mode child --window WINDOW --at 60,130 --expect "Count 1"
+node qi.mjs click --mode child --window WINDOW --at 60,130 --watch 35,111,170,45
+node qi.mjs drag --mode child --window WINDOW --at 40,240 --points 55,245,65,248 --to 80,252
+```
+
+These are independent examples. Replace WINDOW and coordinates using a current child inspection or capture. An exact resulting accessible name can verify a click by ID or position. Child field writes check the value. Qi adjusts the initial wait by application and operation during the worker lifetime. Checks poll for up to about 800 ms without sending the input again.
+
+Use `watch` instead of `expect` for a child click, drag, key, hotkey or type operation. Supply a full-window rectangle in pixels, up to one million pixels. Qi captures the window and compares only that rectangle. Choose a stable region without animations or a blinking caret. `regionChanged: true` indicates a difference and leaves `verified` false. Confirm the intended effect before a dependent action.
+
+A drag accepts up to 64 intermediate points as alternating x and y coordinates. Qi holds the button through the path and releases it on interruption. A changed foreground, failed check or error stops the child batch. Review how many rows returned. Use the suggested `recovery` window when available or list windows again. Never blindly replay an action.
+
 ### Compound background actions
 
 Background edits and clicks check the target after acting by default. Use one `qi_batch` call for related actions. For example, on a test window with a button labeled Count, replace WINDOW with its exact token. This example assumes the button changes its own name to Count 1.
@@ -191,7 +207,7 @@ powershell.exe -NoProfile -STA -File .\tests\Test-Setup.ps1
 powershell.exe -NoProfile -File .\tests\Test-Background.ps1
 ```
 
-The background test builds and closes a disposable window. For a live child test open the viewer, complete Windows sign-in, and run `node tests\smoke.mjs --child` after the background test. Add `--reuse` to repeat against the same child fixture. Keep normal work out of the test fixture. The fixture exits automatically after eight minutes.
+The background test builds and closes a disposable window. For a live child test open the viewer, complete Windows sign-in, and run `node tests\smoke.mjs --child` after the background test. Add `--reuse` to repeat against the same child fixture. For 1,000 checked clicks and a final counter inspection, run `node tests\smoke.mjs --child --stress` with a fresh fixture. Keep normal work out of the test fixture. The fixture exits automatically after eight minutes.
 
 To package a source build, see the [Windows installer instructions](https://github.com/forsonny/qi-mini-desktop/blob/main/installer/README.md).
 
