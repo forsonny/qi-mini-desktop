@@ -1,5 +1,7 @@
 # Third-party notices
 
+The Windows installer includes the x64 executable from [Node.js 22.24.0](https://nodejs.org/dist/v22.24.0/). Its license and third-party terms are installed as `runtime\LICENSE`.
+
 [Orca v1.4.207 Windows runtime](https://github.com/stablyai/orca/blob/v1.4.207/native/computer-use-windows/runtime.ps1) is distributed as [vendor/runtime.ps1](vendor/runtime.ps1).
 
 Copyright (c) 2026 Lovecast Inc.

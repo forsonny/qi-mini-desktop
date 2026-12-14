@@ -24,7 +24,9 @@ function Enable-ChildFeature {
 }
 function Get-ReadyChild {
  $ErrorActionPreference="Continue"
- $reply=node.exe (Join-Path $root 'qi.mjs') status --mode child 2>$null
+ $node=Join-Path $root 'runtime\node.exe'
+ if(!(Test-Path -LiteralPath $node)){$node='node.exe'}
+ $reply=& $node (Join-Path $root 'qi.mjs') status --mode child 2>$null
  if($LASTEXITCODE -ne 0){return}
  $ErrorActionPreference="Stop"
  $status=$reply|ConvertFrom-Json

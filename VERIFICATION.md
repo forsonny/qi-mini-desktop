@@ -5,7 +5,8 @@ Local Windows 11 Pro checks. This is a supervised preview.
 | Check | Evidence and result |
 | --- | --- |
 | Build and CLI | Windows PowerShell Build.ps1 exited 0. Node syntax and status checks passed. |
-| Source checkout | The Windows build creates bin from the staged sources. The pinned runtime matches its SHA-256 digest. An altered test copy produces Unexpected vendor source. Hosted CI is unverified. |
+| Source checkout | The Windows build creates bin from the staged sources. The pinned runtime matches its SHA-256 digest. An altered test copy produces Unexpected vendor source. The Windows workflow checks JavaScript syntax, the source build and background status. |
+| Installer | Per-user MSI installation on Windows 11 Pro x64 passed. The installed CLI, MCP handshake and setup connection check ran with system Node removed from the test process PATH. All 21 payload files matched the staging directory. |
 | Native sign-in | Windows child sessions enabled in host 7 remained enabled in host 9 after sign-out and password sign-in. Qi reported child 10 connected. The user confirmed no credential entry inside Qi. |
 | Setup | The installed shortcut and CLI open the wizard. Test-Setup.ps1 checks live feature status and page layout. Simulated states cover temporary mode, enabling, the sign-out reminder, launch, unavailable or changed connections, and both sign-in answers. The elevated transition from disabled through the wizard is unverified. |
 | Host background | Test-Background.ps1 passed against an unfocused WinForms fixture. Its counter increased and its field matched the requested value. Background pointer and key requests, invalid windows and stale IDs were rejected. |

@@ -8,7 +8,7 @@
 
 **Keep using your mouse while an agent works in Windows.** Qi Mini Desktop lets you inspect native controls, fill fields and click buttons from a local CLI or MCP client. When an app needs a real pointer, open it on a child desktop with its own input.
 
-[Quick start](#quick-start) &nbsp; / &nbsp; [MCP setup](#connect-an-mcp-client) &nbsp; / &nbsp; [Automatic sign-in](#set-up-automatic-sign-in) &nbsp; / &nbsp; [Commands](#commands) &nbsp; / &nbsp; [Test results](VERIFICATION.md)
+[Download for Windows](https://github.com/forsonny/qi-mini-desktop/releases/latest) &nbsp; / &nbsp; [Quick start](#quick-start) &nbsp; / &nbsp; [MCP setup](#connect-an-mcp-client) &nbsp; / &nbsp; [Automatic sign-in](#set-up-automatic-sign-in) &nbsp; / &nbsp; [Commands](#commands) &nbsp; / &nbsp; [Test results](VERIFICATION.md)
 
 | Mode | When to use it | Effect on your desktop |
 | --- | --- | --- |
@@ -19,6 +19,26 @@
 Only connect trusted local clients. Read the [security notes](SECURITY.md) before granting desktop access.
 
 ## Quick start
+
+### Install on Windows x64
+
+1. Download the **win-x64.msi** file and its **.sha256** file from the [latest release](https://github.com/forsonny/qi-mini-desktop/releases/latest). The MSI is unsigned. Check its SHA-256 against the release notes before opening it. Windows may display an unknown publisher warning.
+2. Run the MSI. It installs for your Windows account in `%LOCALAPPDATA%\Qi Mini Desktop` and includes a private Node.js runtime. Windows PowerShell 5.1 and .NET Framework 4.8 are required. The SDK and a global Node installation are unnecessary.
+3. For a separate desktop, open **Qi Mini Desktop Setup** from Start and follow the [sign-in steps](#set-up-automatic-sign-in). Use **Qi Mini Desktop** for subsequent launches. Background mode skips this step.
+
+To check the installed worker and print the paths for an MCP client, run this in PowerShell.
+
+```powershell
+$qi = Join-Path $env:LOCALAPPDATA 'Qi Mini Desktop'
+$node = Join-Path $qi 'runtime\node.exe'
+$cli = Join-Path $qi 'qi.mjs'
+& $node $cli status
+@{command=$node; args=@($cli,'mcp')} | ConvertTo-Json
+```
+
+Use `& $node $cli` in place of `node qi.mjs` in the examples below. The installer leaves PATH, MCP registration and Windows child sessions unchanged.
+
+### Build from source
 
 Qi is a Windows preview tested on Windows 11 Pro x64 with Node.js 22 and Windows PowerShell 5.1. Install the .NET Framework 4.8 SDK with the x64 AxImp tool and the .NET Framework 4.8 runtime. The viewer uses the Windows Remote Desktop ActiveX control. OCR additionally uses Tesseract at `%ProgramFiles%\Tesseract-OCR\tesseract.exe`.
 
@@ -102,9 +122,11 @@ powershell.exe -NoProfile -File .\tests\Test-Background.ps1
 
 The background test builds and closes a disposable window. For a live child test open the viewer, complete Windows sign-in, and run `node tests\smoke.mjs --child` after the background test. Add `--reuse` to repeat against the same child fixture. Keep normal work out of the test fixture. The fixture exits automatically after eight minutes.
 
+To package a source build, see the [Windows installer instructions](https://github.com/forsonny/qi-mini-desktop/blob/main/installer/README.md).
+
 ## Connect an MCP client
 
-In T3 Code or another local stdio MCP client, add a server named `qi-mini-desktop` with command `node`. Use the absolute path to `qi.mjs` as the first argument and `mcp` as the second. To print the exact arguments from your checkout, run the following in PowerShell.
+In T3 Code or another local stdio MCP client, add a server named `qi-mini-desktop`. For an MSI installation use the command and arguments printed by the quick start. For a source checkout use command `node`. Use the absolute path to `qi.mjs` as the first argument and `mcp` as the second. To print the exact arguments from your checkout, run the following in PowerShell.
 
 ```powershell
 @((Resolve-Path .\qi.mjs).Path, 'mcp') | ConvertTo-Json -Compress
@@ -114,7 +136,7 @@ Keep paths with spaces as a single argument. Verify that the client lists `qi_de
 
 ## Removal
 
-Save your work, end the child desktop from the tray, stop the MCP server, and remove the client registration and any skill or shortcuts you installed. Removing the project folder leaves the Windows child sessions setting unchanged.
+Save your work, end the child desktop from the tray, stop the MCP server, and remove the client registration and any skill or shortcuts you installed. For an MSI installation, uninstall **Qi Mini Desktop** from Windows Settings under Apps > Installed apps. For a source build, remove the project folder. Both leave the Windows child sessions setting unchanged.
 
 ## License
 

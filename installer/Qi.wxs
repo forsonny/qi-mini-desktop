@@ -1,0 +1,83 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product Id="*" Name="Qi Mini Desktop" Language="1033" Version="$(var.Version)"
+           Manufacturer="Qi Mini Desktop" UpgradeCode="9B32D340-42DC-4F1A-AFE5-21C9D4339521">
+    <Package InstallerVersion="500" Compressed="yes" InstallScope="perUser" Platform="x64" />
+    <MajorUpgrade DowngradeErrorMessage="A newer version of Qi Mini Desktop is installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="mszip" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/forsonny/qi-mini-desktop" />
+    <Condition Message="Qi Mini Desktop requires 64-bit Windows.">Installed OR VersionNT64</Condition>
+    <UIRef Id="WixUI_Minimal" />
+    <WixVariable Id="WixUILicenseRtf" Value="license.rtf" />
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="LocalAppDataFolder">
+          <Directory Id="INSTALLDIR" Name="Qi Mini Desktop">
+            <Directory Id="Bin" Name="bin" />
+            <Directory Id="Scripts" Name="src" />
+            <Directory Id="Runtime" Name="runtime" />
+            <Directory Id="Skill" Name="skill" />
+            <Directory Id="Vendor" Name="vendor" />
+          </Directory>
+      </Directory>
+      <Directory Id="ProgramMenuFolder">
+        <Directory Id="Menu" Name="Qi Mini Desktop" />
+      </Directory>
+    </Directory>
+    <Feature Id="Qi" Title="Qi Mini Desktop" Level="1">
+      <ComponentGroupRef Id="Payload" />
+    </Feature>
+    <ComponentGroup Id="Payload">
+      <Component Id="App" Directory="INSTALLDIR" Guid="EA7E7A3E-E409-47DD-9D70-B95536086607" Win64="yes">
+        <RegistryValue Root="HKCU" Key="Software\QiMiniDesktopInstaller" Name="App" Type="integer" Value="1" KeyPath="yes" />
+        <File Source="qi.mjs" />
+        <File Source="package.json" />
+        <File Source="README.md" />
+        <File Source="SECURITY.md" />
+        <File Source="LICENSE" Id="ApacheLicense" />
+        <File Source="THIRD_PARTY_NOTICES.md" />
+        <File Source="CHANGELOG.md" />
+        <File Source="VERIFICATION.md" />
+        <RemoveFolder Id="RemoveApp" On="uninstall" />
+      </Component>
+      <Component Id="Viewer" Directory="Bin" Guid="3D90D564-0C4A-4EC5-BE39-D1215B88C5AB" Win64="yes">
+        <RegistryValue Root="HKCU" Key="Software\QiMiniDesktopInstaller" Name="Viewer" Type="integer" Value="1" KeyPath="yes" />
+        <File Id="ViewerExe" Source="bin\QiMini.exe" />
+        <File Source="bin\ChildSwitch.exe" />
+        <File Source="bin\QiNative.dll" />
+        <File Source="bin\AxRdp.dll" />
+        <File Source="bin\MSTSCLib.dll" />
+        <File Source="bin\OrcaLibrary.ps1" />
+        <RemoveFolder Id="RemoveBin" On="uninstall" />
+      </Component>
+      <Component Id="Worker" Directory="Scripts" Guid="6D8D6EDD-DAE3-4595-9953-108999A224C1" Win64="yes">
+        <RegistryValue Root="HKCU" Key="Software\QiMiniDesktopInstaller" Name="Worker" Type="integer" Value="1" KeyPath="yes" />
+        <File Source="src\StartWorker.ps1" />
+        <File Source="src\Worker.ps1" />
+        <File Id="SetupScript" Source="src\Setup.ps1" />
+        <RemoveFolder Id="RemoveScripts" On="uninstall" />
+      </Component>
+      <Component Id="Node" Directory="Runtime" Guid="F2EDFF4F-BE51-4B27-8106-D790FF758F36" Win64="yes">
+        <RegistryValue Root="HKCU" Key="Software\QiMiniDesktopInstaller" Name="Node" Type="integer" Value="1" KeyPath="yes" />
+        <File Source="runtime\node.exe" />
+        <File Source="runtime\LICENSE" Id="NodeLicense" />
+        <RemoveFolder Id="RemoveNode" On="uninstall" />
+      </Component>
+      <Component Id="AgentSkill" Directory="Skill" Guid="E8082409-3A13-412B-9A8F-1CC29F7F0F45" Win64="yes">
+        <RegistryValue Root="HKCU" Key="Software\QiMiniDesktopInstaller" Name="Skill" Type="integer" Value="1" KeyPath="yes" />
+        <File Source="skill\SKILL.md" />
+        <RemoveFolder Id="RemoveSkill" On="uninstall" />
+      </Component>
+      <Component Id="Notice" Directory="Vendor" Guid="49A64CA1-129A-490C-9AB5-0817AC532E95" Win64="yes">
+        <RegistryValue Root="HKCU" Key="Software\QiMiniDesktopInstaller" Name="Notice" Type="integer" Value="1" KeyPath="yes" />
+        <File Source="vendor\LICENSE" Id="OrcaLicense" />
+        <RemoveFolder Id="RemoveVendor" On="uninstall" />
+      </Component>
+      <Component Id="Shortcuts" Directory="Menu" Guid="F5E95802-1896-4AD8-8248-D845B4FF797B" Win64="yes">
+        <RegistryValue Root="HKCU" Key="Software\QiMiniDesktopInstaller" Name="Menu" Type="integer" Value="1" KeyPath="yes" />
+        <Shortcut Id="OpenQi" Name="Qi Mini Desktop" Target="[Bin]QiMini.exe" WorkingDirectory="INSTALLDIR" />
+        <Shortcut Id="SetupQi" Name="Qi Mini Desktop Setup" Target="[System64Folder]WindowsPowerShell\v1.0\powershell.exe" Arguments="-NoProfile -STA -WindowStyle Hidden -File &quot;[Scripts]Setup.ps1&quot;" WorkingDirectory="INSTALLDIR" />
+        <RemoveFolder Id="RemoveMenu" On="uninstall" />
+      </Component>
+    </ComponentGroup>
+  </Product>
+</Wix>

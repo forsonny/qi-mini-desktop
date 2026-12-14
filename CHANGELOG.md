@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## [0.3.0] - 2026-12-14
+
+### Added
+
+- Per-user Windows x64 MSI with Start menu entries for the viewer and setup wizard, a private Node.js runtime and a SHA-256 checksum.
+- WiX build instructions and installed MCP client configuration.
+
 ## [0.2.1] - 2026-12-14
 
 ### Added
