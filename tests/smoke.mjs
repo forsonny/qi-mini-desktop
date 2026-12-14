@@ -59,6 +59,58 @@ try{
  assert.equal(shot.image.width,320)
  const group=await call('tools/call',{name:'qi_batch',arguments:{steps:[{op:'inspect',mode,window,find:'Count'},{op:'status',mode}]}})
  assert(!group.isError&&group.content.length===2)
+ if(mode==='background'){
+  const steps=[{op:'set',window,id:edit.id,text:sample},{op:'click',window,id:btn.id},{op:'inspect',...opts}]
+  const batch=steps=>call('tools/call',{name:'qi_batch',arguments:{steps}})
+  const times={separate:[],batch:[]}
+  let count=Number(delta.tree.controls.find(c=>c.id===btn.id).name.split(' ')[1])
+  for(let i=0;i<12;i++){
+   steps[0].text='Timing '+i
+   const start=performance.now()
+   let rows
+   if(i%2){
+    const response=await batch(steps)
+    assert(!response.isError)
+    rows=response.content.map(r=>JSON.parse(r.text))
+   }else rows=[await send('set',steps[0]),await send('click',steps[1]),await send('inspect',opts)]
+   times[i%2?'batch':'separate'].push(Math.round(performance.now()-start))
+   assert(rows[0].verified&&!rows[0].focusChanged&&!rows[1].focusChanged&&!rows[2].focused)
+   assert(rows[2].tree.controls.some(c=>c.id===edit.id&&c.value===steps[0].text))
+   count++
+   assert.equal(rows[1].observedName,"Count "+count)
+   assert.equal(rows[1].verified,false)
+   assert(rows[2].tree.controls.some(c=>c.id===btn.id&&c.name==='Count '+count))
+  }
+  console.log('Warm MCP milliseconds',times)
+  const failed=await batch([{op:'click',window,id:'1_111111'},steps[1]])
+  assert(failed.isError&&failed.content.length===1)
+  const compound=await batch([{op:'set',window,find:edit.automationId,text:'Compound'},
+   {op:'click',window,find:'Count '+count,expect:'Count '+(count+1)},steps[2]])
+  assert(!compound.isError,compound.content.at(-1).text)
+  const [field,button,after]=compound.content.map(r=>JSON.parse(r.text))
+  assert.equal(button.observedName,"Count "+(count+1))
+  assert(field.verified&&button.verified&&!field.focusChanged&&!button.focusChanged)
+  assert(after.tree.controls.some(c=>c.value==='Compound'))
+  assert(after.tree.controls.some(c=>c.name==='Count '+(count+1)))
+  await send('click',{window,find:'Count'},true)
+  const delayed=initial.tree.controls.filter(c=>c.name==='Delayed').sort((a,b)=>a.rect[1]-b.rect[1])
+  assert.equal(delayed.length,2)
+  await send('click',{window,find:'Delayed'},true)
+  const waited=await send('click',{window,id:delayed[0].id,expect:'Ready'})
+  assert(waited.verified&&!waited.focusChanged)
+  await send('click',{window,id:delayed[1].id},true)
+  const mixed=await batch([{op:'inspect',...opts,changed:true},{op:'status'}])
+  assert(!mixed.isError&&JSON.parse(mixed.content[0].text).tree.delta)
+  const forbidden=await batch([{op:'click',window,id:btn.id},{op:'status',mode:'physical'}])
+  assert(forbidden.isError)
+  assert((await batch([{op:'click',window,find:'Ready',at:[1,1]}])).isError)
+  const wrong=await batch([{...steps[1],expect:'Not the result'},steps[1]])
+  assert.equal(wrong.content.length,1)
+  const unverified=JSON.parse(wrong.content[0].text)
+  assert(!unverified.verified&&unverified.warning)
+  assert.equal(unverified.observedName,"Count "+(count+2))
+  assert((await send('inspect',opts)).tree.controls.some(c=>c.name==='Count '+(count+2)))
+ }
  if(mode==='child'){
   await send('click',{window,at:[btn.rect[0]+25,btn.rect[1]+15]})
   const next=await send('inspect',opts)

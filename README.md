@@ -24,18 +24,18 @@ Only connect trusted local clients. Read the [security notes](SECURITY.md) befor
 
 Windows PowerShell 5.1 and .NET Framework 4.8 are required. The installer includes a private Node.js runtime. For other versions, use the checksum in the [corresponding release notes](https://github.com/forsonny/qi-mini-desktop/releases).
 
-#### Install the unsigned v0.3.0 MSI
+#### Install the unsigned v0.4.0 MSI
 
-**This installer is unsigned.** Windows may show **Unknown publisher** or **Windows protected your PC**. Only continue if you trust the project and downloaded the MSI from [the official v0.3.0 release](https://github.com/forsonny/qi-mini-desktop/releases/tag/v0.3.0).
+**This installer is unsigned.** Windows may show **Unknown publisher** or **Windows protected your PC**. Only continue if you trust the project and downloaded the MSI from [the official v0.4.0 release](https://github.com/forsonny/qi-mini-desktop/releases/tag/v0.4.0).
 
-1. Download `Qi-Mini-Desktop-0.3.0-win-x64.msi`. In File Explorer, open the folder containing the download, click the address bar, type `powershell` and press Enter.
+1. Download `Qi-Mini-Desktop-0.4.0-win-x64.msi` and its matching `.msi.sha256` file into the same folder. In File Explorer, open the folder containing the download, click the address bar, type `powershell` and press Enter.
 2. Paste this check into PowerShell. It reads the file without launching it.
 
 ```powershell
-$expected = 'd543012fcb096ff3151951836dfc1fe0df04e330a197077adba239fda29d0c11'
+$expected = ([IO.File]::ReadAllText((Get-Item -LiteralPath '.\Qi-Mini-Desktop-0.4.0-win-x64.msi.sha256' -ErrorAction Stop).FullName) -split '\s+')[0]
 $sha = [System.Security.Cryptography.SHA256]::Create()
 try {
-    $file = Get-Item -LiteralPath '.\Qi-Mini-Desktop-0.3.0-win-x64.msi' -ErrorAction Stop
+    $file = Get-Item -LiteralPath '.\Qi-Mini-Desktop-0.4.0-win-x64.msi' -ErrorAction Stop
     $hash = $sha.ComputeHash([IO.File]::ReadAllBytes($file.FullName))
     [BitConverter]::ToString($hash).Replace('-', '') -eq $expected
 } finally { $sha.Dispose() }
@@ -110,20 +110,36 @@ Use the window token returned by windows in place of WINDOW and a control ID fro
 
 ```powershell
 node qi.mjs inspect --window WINDOW --interactive --limit 30
-node qi.mjs click --window WINDOW --id ID
-node qi.mjs inspect --window WINDOW --find "Count"
+node qi.mjs click --window WINDOW --find "Count" --expect "Count 1"
 node qi.mjs capture --window WINDOW --annotate --out new-image.png
 node qi.mjs click --mode child --window WINDOW --at 80,120
 ```
 
-For JSON input, use `node qi.mjs json` with a single request or a JSON array of one to eight requests on stdin. In MCP, use `qi_desktop` for an object or `qi_batch` with a steps array. Batches stop on error or focus warning. They do not offer rollback or exclusive ownership between commands. One agent should own each interaction sequence.
+For JSON input, use `node qi.mjs json` with a single request or a JSON array of one to eight requests on stdin. In MCP, use `qi_desktop` for an object or `qi_batch` with a steps array. Batches stop on errors or warnings. They do not offer rollback or exclusive ownership between commands. One agent should own each interaction sequence.
+
+### Compound background actions
+
+Background edits and clicks check the target after acting by default. Use one `qi_batch` call for related actions. For example, on a test window with a button labeled Count, replace WINDOW with its exact token. This example assumes the button changes its own name to Count 1.
+
+```json
+{"steps":[
+  {"op":"click","window":"WINDOW","find":"Count","expect":"Count 1"},
+  {"op":"inspect","window":"WINDOW","find":"Count","interactive":true}
+]}
+```
+
+For background `click` and `set`, use an inspected `id` or supply `find` alone to match exactly one accessible name or automation ID. Inspection still uses substring matching. A click with `expect` checks that same control's resulting accessible name. A set checks the field value. Qi reads immediately and polls for up to about 100 ms without repeating the action. If a check fails, inspect the result before continuing. Click returns up to 180 characters of the current control name in `observedName` when available. Without `expect`, the click stays unverified. Inspect any effect you depend on before proceeding.
+
+Qi automatically groups compatible background steps within one batch into a single worker request. It stops that group on an unconfirmed field value, failed expectation, error or focus warning. Separate MCP calls remain separate. Restart the MCP client after updating Qi to load the new server and worker.
+
+### Operation reference
 
 | Operation | Inputs and limits |
 | --- | --- |
 | status, windows | Mode, optional find filter for windows. The session number identifies the desktop. |
 | inspect | window, optional interactive, find, values, changed, limit and depth. Default 80 results, maximum 500, maximum 1,200 visited nodes. Deltas require the same query and a persistent server process. |
 | capture | window, optional crop x,y,width,height, annotate and ocr. Boxes follow control order starting at 1. Convert image coordinates to window pixels by dividing by image.scale and adding the crop origin. PrintWindow can return a blank image for some surfaces. OCR uses the local Tesseract installation. |
-| click, invoke, toggle, select, set | window and control id. Use text for set. Background uses UI Automation or compatible Win32 buttons and edits. A control can change focus on its own. |
+| click, invoke, toggle, select, set | window and control id. Background click and set also accept an exact find selector in 0.4.0. Use text for set. Background uses UI Automation or compatible Win32 buttons and edits. A control can change focus on its own. |
 | scroll | window, direction up or down and a supported control id, or at coordinates in child or physical mode. |
 | launch | Child only. Give an absolute local desktop exe path. No arguments. |
 | focus, resize | Child or physical. Use rect x,y,width,height for resize. |

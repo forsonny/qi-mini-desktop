@@ -10,9 +10,14 @@ class Fixture : Form {
   var button=new Button{Text="Count",Location=new Point(25,80),Size=new Size(180,50)};
   var toggle=new CheckBox{Text="Enabled",Location=new Point(25,154)};
   var label=new Label{Text="QI MINI DESKTOP",Font=new Font("Segoe UI",22),AutoSize=true,Location=new Point(24,195)};
+  var delayed=new Button{Text="Delayed",Location=new Point(285,28),Size=new Size(135,36)};
+  var duplicate=new Button{Text="Delayed",Location=new Point(285,83),Size=new Size(135,36)};
+  var response=new Timer{Interval=35};
+  delayed.Click+=(s,e)=>response.Start();
+  response.Tick+=(s,e)=>{response.Stop();delayed.Text="Ready";duplicate.Enabled=false;};
   var count=0;
   button.Click+=(s,e)=>{button.Text="Count "+(++count);};
-  f.Controls.AddRange(new Control[]{input,button,toggle,label});
+  f.Controls.AddRange(new Control[]{input,button,toggle,label,delayed,duplicate});
   var timer=new Timer{Interval=480000}; timer.Tick+=(s,e)=>f.Close();timer.Start();
   Application.Run(f);
  }

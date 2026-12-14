@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+## [0.4.0] - 2026-12-14
+
+### Added
+
+- Background set and click can target an exact unique control name or automation ID. Click returns the observed name when available and can verify it with `expect`.
+
+### Changed
+
+- The agent skill defaults to compound background actions and groups related steps into one request.
+- Compatible background batches share a worker request and stop on unconfirmed edits. Native controls use revalidated handles and immediate checks with bounded retries for delayed effects.
+
 ## [0.3.0] - 2026-12-14
 
 ### Added
