@@ -2,6 +2,20 @@ using System;
 using System.Drawing;
 using System.Windows.Forms;
 class Fixture : Form {
+ sealed class PointerLabel : Label {
+  Point? press;
+  bool dragged;
+  protected override void WndProc(ref Message m){
+   var point=new Point(unchecked((int)m.LParam.ToInt64()));
+   if(m.Msg==0x201){press=point;dragged=false;}
+   if(m.Msg==0x200 && press.HasValue && (m.WParam.ToInt64()&1)!=0 && point!=press.Value)dragged=true;
+   if(m.Msg==0x202 && press.HasValue){
+    Text=(dragged?"Drag ":"Click ")+press.Value.X+","+press.Value.Y+" to "+point.X+","+point.Y;
+    press=null;
+   }
+   base.WndProc(ref m);
+  }
+ }
  protected override bool ShowWithoutActivation {get{return true;}}
  [STAThread] static void Main(){
   Application.EnableVisualStyles();
@@ -9,7 +23,7 @@ class Fixture : Form {
   var input=new TextBox{AccessibleName="Sample text",Name="sample",Location=new Point(25,30),Width=240};
   var button=new Button{Text="Count",Location=new Point(25,80),Size=new Size(180,50)};
   var toggle=new CheckBox{Text="Enabled",Location=new Point(25,154)};
-  var label=new Label{Text="QI MINI DESKTOP",Font=new Font("Segoe UI",22),AutoSize=true,Location=new Point(24,195)};
+  var label=new PointerLabel{Text="QI MINI DESKTOP",Font=new Font("Segoe UI",22),AutoSize=true,Location=new Point(24,195)};
   var delayed=new Button{Text="Delayed",Location=new Point(285,28),Size=new Size(135,36)};
   var duplicate=new Button{Text="Delayed",Location=new Point(285,83),Size=new Size(135,36)};
   var response=new Timer{Interval=35};

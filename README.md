@@ -13,6 +13,7 @@
 | Mode | When to use it | Effect on your desktop |
 | --- | --- | --- |
 | Background (default) | Inspect controls and invoke supported actions | No pointer movement. The target app can change focus. |
+| Virtual | Address a custom control using window coordinates | Sends mouse messages without moving the system cursor. Apps can ignore messages or change focus. |
 | Child | Work in a separate Windows session | Independent pointer. Shares the Windows account and files. |
 | Physical | Use an app that requires local input | Can move the pointer and change focus. Requires approval per action. |
 
@@ -24,18 +25,18 @@ Only connect trusted local clients. Read the [security notes](SECURITY.md) befor
 
 Windows PowerShell 5.1 and .NET Framework 4.8 are required. The installer includes a private Node.js runtime. For other versions, use the checksum in the [corresponding release notes](https://github.com/forsonny/qi-mini-desktop/releases).
 
-#### Install the unsigned v0.5.0 MSI
+#### Install the unsigned v0.6.0 MSI
 
-**This installer is unsigned.** Windows may show **Unknown publisher** or **Windows protected your PC**. Only continue if you trust the project and downloaded the MSI from [the official v0.5.0 release](https://github.com/forsonny/qi-mini-desktop/releases/tag/v0.5.0).
+**This installer is unsigned.** Windows may show **Unknown publisher** or **Windows protected your PC**. Only continue if you trust the project and downloaded the MSI from [the official v0.6.0 release](https://github.com/forsonny/qi-mini-desktop/releases/tag/v0.6.0).
 
-1. Download `Qi-Mini-Desktop-0.5.0-win-x64.msi` and its matching `.msi.sha256` file into the same folder. In File Explorer, open the folder containing the download, click the address bar, type `powershell` and press Enter.
+1. Download `Qi-Mini-Desktop-0.6.0-win-x64.msi` and its matching `.msi.sha256` file into the same folder. In File Explorer, open the folder containing the download, click the address bar, type `powershell` and press Enter.
 2. Paste this check into PowerShell. It reads the file without launching it.
 
 ```powershell
-$expected = ([IO.File]::ReadAllText((Get-Item -LiteralPath '.\Qi-Mini-Desktop-0.5.0-win-x64.msi.sha256' -ErrorAction Stop).FullName) -split '\s+')[0]
+$expected = ([IO.File]::ReadAllText((Get-Item -LiteralPath '.\Qi-Mini-Desktop-0.6.0-win-x64.msi.sha256' -ErrorAction Stop).FullName) -split '\s+')[0]
 $sha = [System.Security.Cryptography.SHA256]::Create()
 try {
-    $file = Get-Item -LiteralPath '.\Qi-Mini-Desktop-0.5.0-win-x64.msi' -ErrorAction Stop
+    $file = Get-Item -LiteralPath '.\Qi-Mini-Desktop-0.6.0-win-x64.msi' -ErrorAction Stop
     $hash = $sha.ComputeHash([IO.File]::ReadAllBytes($file.FullName))
     [BitConverter]::ToString($hash).Replace('-', '') -eq $expected
 } finally { $sha.Dispose() }
@@ -106,7 +107,7 @@ node qi.mjs status --mode child
 node qi.mjs windows --mode child
 ```
 
-Use the window token returned by windows in place of WINDOW and a control ID from inspect in place of ID. Supply the same mode every time. These examples describe command syntax and require compatible targets.
+Use the window token returned by windows in place of WINDOW and a control ID from inspect in place of ID. Keep window tokens in their original session. For virtual input, use a host token from background mode. These examples describe command syntax and require compatible targets.
 
 ```powershell
 node qi.mjs inspect --window WINDOW --interactive --limit 30
@@ -142,6 +143,26 @@ When the target comes forward, Qi remembers the process name and action in empty
 
 For supported File Explorer lists, background `select` uses `Explorer.SelectItem` and checks the resulting selection through UI Automation. Use a single unambiguous file system view and item name.
 
+### Virtual mouse and Photoshop selections
+
+These commands require Qi 0.6.0 or later. Use background controls first. If a custom surface has no usable control, use background mode for `windows`, `inspect` and `capture`. Set `mode` to `virtual` only for the pointer action. Use only a current, clearly identified target. A covered window can receive virtual actions. Convert screenshot points to full-window pixels by dividing by the image scale and adding any crop offset.
+
+```powershell
+node qi.mjs capture --window WINDOW --out before.png
+node qi.mjs click --mode virtual --window WINDOW --at 26,112
+node qi.mjs capture --window WINDOW --out after.png
+```
+
+Replace WINDOW and the example coordinates with values for your target. Virtual mode supports move, single left click and drag. Drag endpoints must resolve to the same client control. Send virtual actions and `photoshopSelect` individually through `qi_desktop`. `qi_batch` rejects them. A `PostMessage` result with `verified: false` means the messages were queued. Check the effect before continuing. Some apps read physical button state and can ignore a drag. Stop on a focus warning or uncertain result. Do not repeat the action automatically.
+
+Photoshop 2024 accepted virtual toolbar clicks but ignored a canvas drag in testing. For rectangular selections, use the dedicated background command. Supply the main Photoshop window token, the exact absolute path of the active saved document and a rectangle in document pixels measured from the top left. The command replaces the selection and checks its bounds. It does not save the file. One Photoshop process must be running in the session.
+
+```powershell
+node qi.mjs photoshopSelect --window WINDOW --document "D:\TEMP\sample.bmp" --rect 40,35,120,80
+```
+
+Replace the sample path with your open file’s exact path, including capitalization. For this example, `verified: true` confirms selection bounds of 40, 35, 160 and 115 pixels (left, top, right and bottom).
+
 ### Operation reference
 
 | Operation | Inputs and limits |
@@ -153,11 +174,12 @@ For supported File Explorer lists, background `select` uses `Explorer.SelectItem
 | scroll | window, direction up or down and a supported control id, or at coordinates in child or physical mode. |
 | launch | Child only. Give an absolute local desktop exe path. No arguments. |
 | focus, resize | Child or physical. Use rect x,y,width,height for resize. |
-| move, click, drag | Child or physical. Use at x,y relative to the full window. Drag adds to x,y. Pointer click accepts button, count 1 or 2 and modifiers. |
+| photoshopSelect | Background only. Use window, document and rect x,y,width,height. Send individually. |
+| move, click, drag | Virtual, child or physical. Use at x,y relative to the full window. Drag adds to x,y. Child and physical click accept button, count 1 or 2 and modifiers. |
 | type, key, hotkey, paste | Focus the target first. Use text for type or paste and key for a key or shortcut. Paste is child-only. |
 | physical mode | Only with prior user permission. The local confirmation defaults to No. Each action must be confirmed individually. Physical batches are rejected. |
 
-A sent action can be unverified. Inspect or capture its actual effect before continuing, particularly after a timeout. Focus warnings require a check before more input. Background mode does not automatically escalate. When an app cannot expose controls, launch a separate instance on the child desktop if appropriate. Keep the viewer parked, since a minimized RDP viewer may suppress input.
+A sent action can be unverified. Inspect or capture its actual effect before continuing, particularly after a timeout. Focus warnings require a check before more input. Background mode does not automatically escalate. When virtual input and app commands are unsuitable, launch a separate instance on the child desktop if appropriate. Keep the viewer parked, since a minimized RDP viewer may suppress input.
 
 ## Build and verify
 

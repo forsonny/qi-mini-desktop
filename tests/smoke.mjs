@@ -110,6 +110,27 @@ try{
   assert(!unverified.verified&&unverified.warning)
   assert.equal(unverified.observedName,"Count "+(count+2))
   assert((await send('inspect',opts)).tree.controls.some(c=>c.name==='Count '+(count+2)))
+  const pointer={window,mode:'virtual',at:[btn.rect[0]+20,btn.rect[1]+12]}
+  const moved=await send('move',pointer)
+  assert(moved.method==='PostMessage'&&!moved.focusChanged&&moved.verified===false)
+  await send('click',{...pointer,at:[-1,0]},true)
+  await send('drag',{...pointer,to:[edit.rect[0]+10,edit.rect[1]+10]},true)
+  await send('photoshopSelect',{window,document:'D:\\TEMP\\sample.bmp',rect:[0,0,5,5]},true)
+  for(const bad of [{...pointer,op:'click',id:btn.id},{...pointer,op:'drag'},{...pointer,op:'key',key:'Enter'}]){
+   assert((await call('tools/call',{name:'qi_desktop',arguments:bad})).isError)
+  }
+  assert((await batch([{...pointer,op:'click'},{op:'status'}])).isError)
+  assert((await send('inspect',opts)).tree.controls.some(c=>c.name==='Count '+(count+2)))
+  const label=(await send('inspect',{window,find:'QI MINI DESKTOP'})).tree.controls[0]
+  const [x,y]=label.rect
+  const at=[x+12,y+12]
+  for(const op of ['click','drag']){
+   const result=await send(op,{window,mode:'virtual',at,...(op==='drag'?{to:[x+52,y+22]}:{})})
+   assert(result.sent===op&&!result.focusChanged&&!result.verified)
+   const effect=await send('inspect',{window,find:'12,12 to'})
+   assert.equal(effect.tree.controls[0]?.name,op==='click'?'Click 12,12 to 12,12':'Drag 12,12 to 52,22')
+  }
+  console.log('PASS virtual move, click, drag, bounds, cross-control drag, mode, batch and Photoshop target guards')
  }
  if(mode==='child'){
   await send('click',{window,at:[btn.rect[0]+25,btn.rect[1]+15]})

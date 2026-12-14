@@ -4,10 +4,14 @@ $base=Split-Path $PSScriptRoot
 Add-Type -Path "$base\bin\QiNative.dll"
 [void][QiNative]::SetProcessDPIAware()
 . "$base\bin\OrcaLibrary.ps1"
-Add-Type -Namespace Qi -Name Focus -MemberDefinition @'
+Add-Type -ReferencedAssemblies System.Drawing -Namespace Qi -Name Focus -MemberDefinition @'
 [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr h, uint flag);
 [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
 [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern IntPtr FindWindowEx(IntPtr parent,IntPtr after,string cls,IntPtr title);
+[DllImport("user32.dll")] public static extern IntPtr ChildWindowFromPointEx(IntPtr h,System.Drawing.Point p,uint flags);
+[DllImport("user32.dll")] public static extern bool ScreenToClient(IntPtr h,ref System.Drawing.Point p);
+[DllImport("user32.dll")] public static extern bool IsWindowEnabled(IntPtr h);
+[DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h,uint msg,IntPtr w,IntPtr l);
 [StructLayout(LayoutKind.Sequential)] struct InputInfo { public uint size,time; }
 [DllImport("user32.dll")] static extern bool GetLastInputInfo(ref InputInfo info);
 public static long LastInput(){
@@ -51,7 +55,7 @@ function Read-Window([long]$Number) {
  $w=[pscustomobject]@{window="$session-$($p.Id)-$($p.StartTime.Ticks)-$Number";app=$p.ProcessName;title=$title;focused=((Get-ForegroundRoot) -eq $handle)}
  if($app -ne $p.ProcessName){$w|Add-Member NoteProperty hostedApp $app}
  if(!$ChildId -and $app -ne 'ApplicationFrameHost' -and $app -match '^[a-z0-9_. -]+$'){
-  $risk=@(foreach($op in 'click','invoke','select','toggle','scroll','set'){
+  $risk=@(foreach($op in 'click','invoke','select','toggle','scroll','set','move','drag','photoshopSelect'){
    if([IO.File]::Exists("$focusDir\$app.$op")){$op}
   })
   if($risk.Count){$w|Add-Member NoteProperty preferChildFor $risk}
@@ -122,11 +126,104 @@ function Capture-Window($handle,$bounds,$req,$tree) {
   $image
  }finally{$bmp.Dispose()}
 }
-function Get-Point($xy,$bounds,$h) {
+function Get-Point($xy,$bounds,$h,[switch]$Virtual) {
  if($xy.Count -ne 2 -or $xy[0] -lt 0 -or $xy[1] -lt 0 -or $xy[0] -ge $bounds.width -or $xy[1] -ge $bounds.height){throw 'Point outside target'}
  $pt=Get-OrcaScreenPoint ([pscustomobject]@{x=$xy[0];y=$xy[1]}) $bounds
- if(![QiNative]::Hit($h,$pt.x,$pt.y)){throw 'Point is obscured'}
+ if(!$Virtual -and ![QiNative]::Hit($h,$pt.x,$pt.y)){throw 'Point is obscured'}
  $pt
+}
+function Resolve-VirtualPoint($xy,$bounds,$h){
+ $pt=Get-Point $xy $bounds $h -Virtual
+ $dest=$h
+ for($level=0;$level -lt 32;$level++){
+  $client=[Drawing.Point]::new($pt.x,$pt.y)
+  if(![Qi.Focus]::ScreenToClient($dest,[ref]$client)){throw 'Missing client area'}
+  $next=[Qi.Focus]::ChildWindowFromPointEx($dest,$client,1)
+  if($next -eq [IntPtr]::Zero -or ![Qi.Focus]::IsWindowEnabled($next) -or [QiNative]::Owner($next) -ne [QiNative]::Owner($h)){throw 'Expected an enabled client area in the same process'}
+  if($next -eq $dest){
+   if($client.X -lt 0 -or $client.Y -lt 0 -or $client.X -gt 32767 -or $client.Y -gt 32767){throw 'Invalid client coordinates'}
+   $element=[Windows.Automation.AutomationElement]::FromHandle($dest)
+   if(!$element -or (Test-OrcaSensitiveElement $element) -or [QiNative]::Pattern($h,$dest) -eq 'Protected'){throw 'Protected target'}
+   return @{handle=$dest;x=$client.X;y=$client.Y}
+  }
+  $dest=$next
+ }
+ throw 'Window nesting limit'
+}
+function Send-VirtualPointer($req,$bounds,$h,$root,$before){
+ if($req.op -notin 'move','click','drag' -or [QiNative]::IsIconic($h) -or ![Qi.Focus]::IsWindowVisible($h)){throw 'Expected a visible, restored virtual pointer target'}
+ if((Test-OrcaSensitiveElement $root) -or $root.FindFirst([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::IsPasswordProperty,$true))){throw 'Protected window'}
+ $start=Resolve-VirtualPoint $req.at $bounds $h
+ $dest=$start.handle
+ if($req.op -eq 'drag'){
+  $end=Resolve-VirtualPoint $req.to $bounds $h
+  if($end.handle -ne $dest){throw 'Drag must stay in one control'}
+ }
+ $owner=[QiNative]::Owner($h)
+ $current=Get-OrcaWindowFrame ([pscustomobject]@{MainWindowHandle=$h}) $root
+ foreach($key in 'x','y','width','height'){if($current.$key -ne $bounds.$key){throw 'Window moved'}}
+ if((Read-Window $h.ToInt64()).window -cne $req.window){throw 'Target changed'}
+ $packed=[IntPtr](($start.y -shl 16) -bor $start.x)
+ $down=$false
+ try{
+  $steps=if($req.op -eq 'drag'){20}else{0}
+  for($i=0;$i -le $steps;$i++){
+   Assert-Running
+   if((Get-ForegroundRoot) -ne $before -or [QiNative]::GetAsyncKeyState(1) -lt 0){throw 'Foreground or mouse button changed. Check the result.'}
+   if($i){
+    $x=[int]($start.x+($end.x-$start.x)*$i/$steps)
+    $y=[int]($start.y+($end.y-$start.y)*$i/$steps)
+    $packed=[IntPtr](($y -shl 16) -bor $x)
+   }
+   if([Qi.Focus]::GetAncestor($dest,2) -ne $h -or [QiNative]::Owner($dest) -ne $owner){throw 'Virtual target changed'}
+   if(![Qi.Focus]::PostMessage($dest,512,[IntPtr]([int]$down),$packed)){throw 'Virtual move failed'}
+   if(!$i -and $req.op -ne 'move'){
+    Start-Sleep -Milliseconds 24
+    Assert-Running
+    if((Get-ForegroundRoot) -ne $before -or [QiNative]::GetAsyncKeyState(1) -lt 0 -or (Resolve-VirtualPoint $req.at $bounds $h).handle -ne $dest){throw 'Target or input changed before press'}
+    $down=[Qi.Focus]::PostMessage($dest,513,[IntPtr]1,$packed)
+    if(!$down){throw 'Virtual press failed'}
+   }
+   if($down){Start-Sleep -Milliseconds $(if($steps){4}else{28})}
+  }
+ }finally{
+  if($down -and ([QiNative]::Owner($dest) -ne $owner -or [Qi.Focus]::GetAncestor($dest,2) -ne $h -or ![Qi.Focus]::PostMessage($dest,514,[IntPtr]::Zero,$packed))){throw 'Virtual release unconfirmed. Stop and inspect.'}
+ }
+}
+function Set-PhotoshopSelection($req,$w,$h,$before){
+ if($w.app -ne 'Photoshop' -or $req.rect.Count -ne 4 -or $req.document -notmatch '^[A-Za-z]:\\'){throw 'Expected a Photoshop window, absolute document path and rectangle'}
+ $apps=@(Get-Process -Name Photoshop | Where-Object {$_.SessionId -eq $session})
+ if($apps.Count -ne 1 -or $apps[0].MainWindowHandle -ne $h){throw 'Ambiguous Photoshop instance'}
+ $app=[Runtime.InteropServices.Marshal]::GetActiveObject('Photoshop.Application')
+ $identity=$app.DoJavaScript('app.activeDocument.id + "|" + app.activeDocument.fullName.fsName;')
+ $id,$path=$identity.Split('|')
+ if($path -cne $req.document -or !$w.title.StartsWith([IO.Path]::GetFileName($path)+' @ ')){throw 'Photoshop document mismatch'}
+ $id=[int]$id
+ $x,$y,$width,$height=[int[]]$req.rect
+ if($x -lt 0 -or $y -lt 0 -or $width -lt 1 -or $height -lt 1 -or $x+$width -gt 300000 -or $y+$height -gt 300000){throw 'Invalid selection rectangle'}
+ $right=$x+$width
+ $bottom=$y+$height
+ Assert-Running
+ if((Read-Window $h.ToInt64()).window -cne $req.window -or (Get-ForegroundRoot) -ne $before){throw 'Foreground or target changed'}
+ $result=$app.DoJavaScript(@"
+(function(){
+ var d=app.activeDocument;
+ if(d.id!==$id || $right>d.width.as('px') || $bottom>d.height.as('px'))return 'invalid';
+ var key=charIDToTypeID, command=new ActionDescriptor(), ref=new ActionReference(), box=new ActionDescriptor();
+ ref.putProperty(key('Chnl'),key('fsel'));
+ command.putReference(key('null'),ref);
+ box.putUnitDouble(key('Top '),key('#Pxl'),$y);
+ box.putUnitDouble(key('Left'),key('#Pxl'),$x);
+ box.putUnitDouble(key('Btom'),key('#Pxl'),$bottom);
+ box.putUnitDouble(key('Rght'),key('#Pxl'),$right);
+ command.putObject(key('T   '),key('Rctn'),box);
+ executeAction(key('setd'),command,DialogModes.NO);
+ var b=d.selection.bounds;
+ return [b[0].as('px'),b[1].as('px'),b[2].as('px'),b[3].as('px')].join(',');
+})();
+"@)
+ if($result -eq 'invalid'){throw 'Document changed or rectangle outside canvas'}
+ return $result -ceq "$x,$y,$right,$bottom"
 }
 function Confirm-Physical($window,$req){
  $prompt="Allow one $($req.op) action on $($window.app) ($($window.title))? This can move the mouse or change focus."
@@ -154,8 +251,8 @@ function Select-ExplorerItem($element,$window,$before){
 }
 function Invoke-Qi($req) {
  $mode=if($req.mode){[string]$req.mode}else{'background'}
- if($mode -notin 'child','background','physical' -or (($mode -eq 'child') -ne ($ChildId -gt 0))){throw 'Session mode mismatch'}
- if($req.op -eq 'status'){return @{session=$session;mode=$mode;paused=[bool]($paused -and $paused.WaitOne(0));version='0.5.0'}}
+ if($mode -notin 'child','background','virtual','physical' -or (($mode -eq 'child') -ne ($ChildId -gt 0))){throw 'Session mode mismatch'}
+ if($req.op -eq 'status'){return @{session=$session;mode=$mode;paused=[bool]($paused -and $paused.WaitOne(0));version='0.6.0'}}
  Assert-Running
  if($req.op -eq 'windows'){
   $wins=@(foreach($n in [QiNative]::Windows()){try{$w=Read-Window $n;if(!$req.find -or "$($w.app) $($w.title)".IndexOf([string]$req.find,[StringComparison]::OrdinalIgnoreCase) -ge 0){$w}}catch{continue}})
@@ -188,10 +285,12 @@ function Invoke-Qi($req) {
   }
   return $response
  }
- if($req.op -notin 'click','invoke','select','toggle','set','scroll','focus','move','drag','type','key','hotkey','resize','paste'){throw 'Unsupported command'}
+ if($req.op -notin 'click','invoke','select','toggle','set','scroll','focus','move','drag','type','key','hotkey','resize','paste','photoshopSelect'){throw 'Unsupported command'}
  $byName=$mode -eq 'background' -and $req.op -in 'set','click' -and !$req.id -and $req.find
  $semantic=$byName -or ($req.op -in 'invoke','select','toggle','set' -or ($req.op -in 'click','scroll' -and $req.id))
- if(!$semantic -and $mode -eq 'background'){throw 'Unsupported in background mode. No physical fallback.'}
+ if($mode -eq 'virtual' -and ($semantic -or $req.op -notin 'move','click','drag')){throw 'Unsupported virtual action'}
+ if($req.op -eq 'photoshopSelect' -and $mode -ne 'background'){throw 'Photoshop selection requires background mode'}
+ if(!$semantic -and $mode -eq 'background' -and $req.op -ne 'photoshopSelect'){throw 'Unsupported in background mode. No physical fallback.'}
  if($req.op -eq 'paste' -and !$ChildId){throw 'Clipboard paste is child-only'}
  if($mode -eq 'physical'){Confirm-Physical $w $req}
  Assert-Running
@@ -199,12 +298,17 @@ function Invoke-Qi($req) {
  $sync=$false
  $selection=$null
  $before=Get-ForegroundRoot
- if($mode -eq 'background' -and $before -ne $h -and $w.preferChildFor -contains $req.op){
+ if($mode -in 'background','virtual' -and $before -ne $h -and $w.preferChildFor -contains $req.op){
   return @{error='Action withheld to preserve focus. Use a separately authorized child window.';sent=$false;recommendedMode='child'}
  }
  $previousOwner=[QiNative]::Owner($before)
  $inputTime=[Qi.Focus]::LastInput()
- if($semantic){
+ $appVerified=$false
+ if($mode -eq 'virtual'){
+  Send-VirtualPointer $req $bounds $h $root $before
+ }elseif($req.op -eq 'photoshopSelect'){
+  $appVerified=Set-PhotoshopSelection $req $w $h $before
+ }elseif($semantic){
   $el=$null
   if($byName){
    $name=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,$req.find)
@@ -287,7 +391,7 @@ function Invoke-Qi($req) {
    }
   }
  }
- $verified=$false
+ $verified=$appVerified
  $observed=$null
  $changed=$false
  $wait=[Diagnostics.Stopwatch]::StartNew()
@@ -318,7 +422,12 @@ function Invoke-Qi($req) {
   $out.method='Explorer.SelectItem'
   if(!$verified){$out.warning='Selection not confirmed. Stop and check.'}
  }
- if($mode -eq 'background' -and $changed){
+ if($mode -eq 'virtual'){$out.method='PostMessage';$out.check='Capture and verify before continuing. A queued message does not confirm an effect.'}
+ if($req.op -eq 'photoshopSelect'){
+  $out.method='Photoshop.selection'
+  if(!$verified){$out.warning='Selection bounds differ. Stop and check.'}
+ }
+ if($mode -in 'background','virtual' -and $changed){
   $out.warning='Foreground changed. Stop and check.'
   if($before -ne [IntPtr]::Zero -and $before -ne $h -and (Get-ForegroundRoot) -eq $h){
    $app=if($w.hostedApp){$w.hostedApp}else{$w.app}

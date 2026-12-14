@@ -6,10 +6,10 @@ import {createInterface} from 'node:readline'
 import {fileURLToPath} from 'node:url'
 const root=fileURLToPath(new URL('.',import.meta.url))
 const ps=join(process.env.SystemRoot,'System32','WindowsPowerShell','v1.0','powershell.exe')
-const operations='status windows inspect capture launch invoke click set toggle select scroll focus move drag type paste key hotkey resize'.split(' ')
+const operations='status windows inspect capture launch invoke click set toggle select scroll focus move drag type paste key hotkey resize photoshopSelect'.split(' ')
 const fields={
- op:{enum:operations},mode:{enum:['background','child','physical']},
- ...Object.fromEntries('window find expect id text key modifiers exe'.split(' ').map(k=>[k,{type:'string'}])),
+ op:{enum:operations},mode:{enum:['background','virtual','child','physical']},
+ ...Object.fromEntries('window document find expect id text key modifiers exe'.split(' ').map(k=>[k,{type:'string'}])),
  ...Object.fromEntries('annotate ocr interactive values changed'.split(' ').map(k=>[k,{type:'boolean'}])),
  ...Object.fromEntries(['limit','depth','count'].map(k=>[k,{type:'integer',minimum:0}])),
  ...Object.fromEntries(['at','to','crop','rect'].map(k=>{const n=['at','to'].includes(k)?2:4;return [k,{type:'array',items:{type:'integer'},minItems:n,maxItems:n}]})),
@@ -17,7 +17,7 @@ const fields={
 }
 const spec={type:'object',properties:fields,required:['op'],additionalProperties:false}
 const tools=[
- {name:'qi_desktop',description:'Qi Mini Desktop for native Windows UI. Default background. Get a window token with windows. For preferChildFor actions use a separately authorized child instance with fresh tokens and controls. Stop on warnings. Never replay sent actions. Default to compound background set/click using find for an exact unique name or automation ID, or an inspected id. Set verifies the value. Click returns observedName when available. Supply expect to verify the resulting name. Use qi_batch for related steps. Child uses a separate signed-in viewer. Physical requires explicit user approval and a local confirmation. at/to are window pixels. Capture may contain private content. Never use for credentials. Inspect effects not already verified.',inputSchema:spec},
+ {name:'qi_desktop',description:'Qi Mini Desktop for native Windows UI. Default background. Get a window token with windows. For preferChildFor actions use a separately authorized child instance with fresh tokens and controls. Stop on warnings. Never replay sent actions. Default to compound background set/click using find for an exact unique name or automation ID, or an inspected id. Set verifies the value. Click returns observedName when available. Supply expect to verify the resulting name. Use qi_batch for related steps. For custom controls capture first, then use standalone mode virtual move/click at or drag at/to. Verify visually before continuing. For Photoshop rectangular selections use standalone background photoshopSelect with exact document file path and rect x,y,width,height in document pixels. Never replay uncertain input. Child uses a separate signed-in viewer. Physical requires explicit user approval and a local confirmation. at/to are window pixels. Capture may contain private content. Never use for credentials. Inspect effects not already verified.',inputSchema:spec},
  {name:'qi_batch',description:'Default to one batch for related background actions. Use set and click with find or id. Supply expect for a known resulting click name. Run up to 8 background or child operations sequentially. Check preferChildFor before batching. Stops on error or warning. No automatic retry or rollback.',inputSchema:{type:'object',properties:{steps:{type:'array',items:spec,minItems:1,maxItems:8}},required:['steps'],additionalProperties:false}}
 ]
 let worker,localSession
@@ -29,6 +29,10 @@ function check(q){
   const f=fields[key]
   if(f.enum?!f.enum.includes(value):f.type==='array'?(!Array.isArray(value)||value.length!==f.minItems||!value.every(Number.isSafeInteger)):f.type==='integer'?(!Number.isSafeInteger(value)||value<0):typeof value!==f.type)throw Error('Invalid '+key)
  }
+ if(q.mode==='virtual'){
+  if(!['move','click','drag'].includes(q.op)||!q.window||!q.at||(q.op==='drag')!==!!q.to||Object.keys(q).some(k=>!['mode','op','window','at','to'].includes(k)))throw Error('Virtual input requires window and at, plus to for drag only')
+ }
+ if(q.op==='photoshopSelect'&&((q.mode??'background')!=='background'||!q.window||!q.document||!q.rect||Object.keys(q).some(k=>!['mode','op','window','document','rect'].includes(k))))throw Error('Use background photoshopSelect with window, document and rect')
  if(q.op==='set' && q.text===undefined)throw Error('Missing text')
  if(q.expect!==undefined&&(!q.expect||q.op!=='click'||(q.mode??'background')!=='background'||!(q.id||q.find)))throw Error('Expected a background control click with a nonempty expected name')
  if(q.op==='click' && (q.id||(q.mode??'background')==='background'&&q.find) && (q.at||q.button||q.modifiers||q.count))throw Error('Use either a control or pointer options')
@@ -102,7 +106,7 @@ function format(q,result){
 }
 async function batch(steps){
  if(!Array.isArray(steps)||!steps.length||steps.length>8)throw Error('Expected 1-8 steps')
- for(const q of steps){check(q);if(q.mode==='physical')throw Error('Physical actions require individual requests')}
+ for(const q of steps){check(q);if(q.mode==='physical'||q.mode==='virtual'||q.op==='photoshopSelect')throw Error('Use individual requests for physical, virtual and Photoshop actions')}
  if(steps.length>1&&steps.every(q=>(q.mode??'background')==='background'&&['set','click','inspect','invoke','toggle','select','scroll','status'].includes(q.op))){
   const reply=await send({steps})
   if(reply.error)return [reply]
@@ -117,7 +121,7 @@ async function batch(steps){
 }
 async function rpc(m){
  const response={jsonrpc:'2.0',id:m.id}
- if(m.method==='initialize')response.result={protocolVersion:['2024-11-05','2025-03-26','2025-06-18','2025-11-25'].includes(m.params.protocolVersion)?m.params.protocolVersion:'2025-06-18',capabilities:{tools:{}},serverInfo:{name:'qi-mini-desktop',version:'0.5.0'}}
+ if(m.method==='initialize')response.result={protocolVersion:['2024-11-05','2025-03-26','2025-06-18','2025-11-25'].includes(m.params.protocolVersion)?m.params.protocolVersion:'2025-06-18',capabilities:{tools:{}},serverInfo:{name:'qi-mini-desktop',version:'0.6.0'}}
  else if(m.method==='tools/list')response.result={tools}
  else if(m.method==='ping')response.result={}
  else if(m.method==='tools/call'){
@@ -150,7 +154,7 @@ try{
   const p=spawn(join(root,'bin','QiMini.exe'),[],{detached:true,stdio:'ignore'})
   p.unref()
  }else if(!cmd||cmd==='--help'){
-  console.log('Qi Mini Desktop 0.5.0 | setup | open | mcp | json (stdin) | '+operations.join(' ')+'\n--mode background|child|physical --window TOKEN --id ID --at X,Y --out NEW.png')
+  console.log('Qi Mini Desktop 0.6.0 | setup | open | mcp | json (stdin) | '+operations.join(' ')+'\n--mode background|virtual|child|physical --window TOKEN --id ID --at X,Y --out NEW.png')
  }else{
   let q={op:cmd},out
   if(cmd==='json')q=JSON.parse(readFileSync(0,'utf8'))

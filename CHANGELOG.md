@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## [0.6.0] - 2026-12-14
+
+### Added
+
+- Virtual mode delivers window-relative moves, single left clicks and drags to custom controls without moving the system cursor. Each request requires separate verification.
+- The background photoshopSelect operation replaces a rectangular selection in an active saved Photoshop document and checks the resulting pixel bounds.
+
 ## [0.5.0] - 2026-12-14
 
 ### Added
