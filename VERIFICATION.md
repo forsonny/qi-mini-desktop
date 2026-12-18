@@ -4,9 +4,11 @@ Local Windows 11 Pro checks. This is a supervised preview.
 
 | Check | Evidence and result |
 | --- | --- |
-| Build and CLI | Windows PowerShell Build.ps1 exited 0. Node syntax and status checks passed. |
+| Build and CLI | Windows PowerShell Build.ps1 exited 0, compiling QiGpu.dll, QiNative.dll, QiWorker.exe, ChildSwitch.exe, QiMini.exe, AxRdp.dll and MSTSCLib.dll. Node syntax and status checks passed (`workerEngine: "native"`). |
 | Source checkout | The Windows build creates bin from the staged sources. The pinned runtime matches its SHA-256 digest. An altered test copy produces Unexpected vendor source. The Windows workflow checks JavaScript syntax, the source build and background status. |
-| Installer | Administrative extraction of the x64 MSI matched all 22 staged payload files, including QiGpu.dll. The bundled runtime returned CLI status. |
+| Installer | Administrative extraction of the x64 MSI matched all 23 staged payload files, including QiWorker.exe and QiGpu.dll. The bundled runtime returned CLI status (`0.10.0`, `workerEngine: "native"`). |
+| Native worker & speed | On local Windows 11 Pro against Fixture.exe, cold start dropped from 577 ms to 127 ms, `windows` dropped from 113.6 ms to 3.2 ms, warm GPU crop PNG measured 20.9 ms (0.08 ms GPU copy), warm GPU full-window JPEG measured 22.4 ms, and the 3-step smoke batch (`set`+`click`+`inspect`) dropped from 50–52 ms to 34–38 ms. |
+| Overlays, OCR, JPEG & guards | MCP smoke verified click-through `overlay` rendering/clearing and protected-window blocking, built-in WinRT OCR (`ocrBackend: "winrt"`) with word bounding boxes (`ocrWords`), JPEG single and multi-region captures with quality validation, warm static-window GPU capture, `tile` guards, and `QiPhysicalGuard` lifecycle. |
 | Native sign-in | Windows child sessions enabled in host 7 remained enabled in host 9 after sign-out and password sign-in. Qi reported child 10 connected. The user confirmed no credential entry inside Qi. |
 | Setup | The installed shortcut and CLI open the wizard. Test-Setup.ps1 checks live feature status and page layout. Simulated states cover temporary mode, enabling, the sign-out reminder, launch, unavailable or changed connections, and both sign-in answers. The elevated transition from disabled through the wizard is unverified. |
 | Compound background actions | The smoke test checks field values, observed click names, matching and incorrect expectations, delayed updates, duplicate selectors, disabled controls and stopping before a second click on failure. |
