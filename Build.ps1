@@ -13,10 +13,14 @@ try{
  $src.Substring(0,$end)|Set-Content bin\OrcaLibrary.ps1 -Encoding utf8
  $ax=Join-Path ${env:ProgramFiles(x86)} 'Microsoft SDKs\Windows\v10.0A\bin\NETFX 4.8 Tools\x64\AxImp.exe'
  if(!(Test-Path -LiteralPath $ax)){throw "Install the .NET Framework 4.8 SDK. Missing $ax"}
- $csc="$env:windir\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+ $fx="$env:windir\Microsoft.NET\Framework64\v4.0.30319"
+ $csc="$fx\csc.exe"
+ $wpf="$fx\WPF"
  & .\src\Build-Gpu.ps1
- & $csc /nologo /target:library /out:bin\QiNative.dll src\Native.cs
+ & $csc /nologo /optimize+ /target:library /r:"$wpf\UIAutomationClient.dll" /r:"$wpf\UIAutomationTypes.dll" /r:"$wpf\WindowsBase.dll" /out:bin\QiNative.dll src\Native.cs src\Engine.cs
  if($LASTEXITCODE){throw 'Native build failed'}
+ & $csc /nologo /optimize+ /target:exe /r:bin\QiNative.dll /r:"$wpf\UIAutomationClient.dll" /r:"$wpf\UIAutomationTypes.dll" /r:"$wpf\WindowsBase.dll" /r:"$fx\System.Web.Extensions.dll" /r:"$fx\Microsoft.CSharp.dll" /out:bin\QiWorker.exe src\Worker.cs
+ if($LASTEXITCODE){throw 'Worker build failed'}
  & $ax "$env:windir\System32\mstscax.dll" /out:"$pwd\bin\AxRdp.dll"
  if($LASTEXITCODE){throw 'RDP interop failed'}
  & $csc /nologo /target:winexe /out:bin\ChildSwitch.exe src\ChildSwitch.cs

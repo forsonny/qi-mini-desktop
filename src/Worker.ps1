@@ -11,6 +11,8 @@ struct Box {
     public Box(System.Drawing.Rectangle r){left=r.Left;top=r.Top;right=r.Right;bottom=r.Bottom;}
 }
 [DllImport(@"GPU_DLL")] static extern int CaptureRegion(IntPtr h,Box bounds,Box crop,IntPtr pixels,long ticks);
+[DllImport(@"GPU_DLL")] static extern int CaptureRegionEx(IntPtr h,Box bounds,Box crop,IntPtr pixels,long ticks,int flags);
+[DllImport(@"GPU_DLL",CharSet=CharSet.Unicode)] static extern int OcrBgra(IntPtr pixels,int width,int height,System.Text.StringBuilder outBuf,int outChars);
 [DllImport(@"GPU_DLL")] static extern void CloseGpu();
 static readonly object gate=new object();
 static readonly System.Threading.Timer idle=new System.Threading.Timer(ReleaseIdle,null,-1,-1);
@@ -19,8 +21,8 @@ static long expires;
 static string active,starting,unavailable;
 static long retryAt;
 static void RefreshIdle(){
-    expires=System.Diagnostics.Stopwatch.GetTimestamp()+5*System.Diagnostics.Stopwatch.Frequency;
-    idle.Change(5100,-1);
+    expires=System.Diagnostics.Stopwatch.GetTimestamp()+45*System.Diagnostics.Stopwatch.Frequency;
+    idle.Change(45100,-1);
 }
 static void ReleaseIdle(object unused){
     lock(gate){
@@ -58,6 +60,9 @@ static void WarmUp(IntPtr h,string token){
     }
 }
 public static System.Drawing.Bitmap TryGpu(IntPtr h,string token,System.Drawing.Rectangle bounds,int[] v,long ticks,out System.Drawing.Rectangle area){
+    return TryGpuEx(h,token,bounds,v,ticks,false,1000000,4000000,out area);
+}
+public static System.Drawing.Bitmap TryGpuEx(IntPtr h,string token,System.Drawing.Rectangle bounds,int[] v,long ticks,bool allowAlpha,long maxTotal,long maxArea,out System.Drawing.Rectangle area){
     area=System.Drawing.Rectangle.Empty;
     if(v.Length==0||v.Length%4!=0||v.Length>32)return null;
     long total=0;
@@ -67,7 +72,7 @@ public static System.Drawing.Bitmap TryGpu(IntPtr h,string token,System.Drawing.
         total+=(long)r.Width*r.Height;
         area=i==0?r:System.Drawing.Rectangle.Union(area,r);
     }
-    if(total>1000000||(long)area.Width*area.Height>4000000)return null;
+    if(total>maxTotal||(long)area.Width*area.Height>maxArea)return null;
     if(!System.Threading.Monitor.TryEnter(gate))return null;
     try{
         if(active!=token){
@@ -83,10 +88,12 @@ public static System.Drawing.Bitmap TryGpu(IntPtr h,string token,System.Drawing.
         try{
             var bits=bmp.LockBits(new System.Drawing.Rectangle(0,0,area.Width,area.Height),System.Drawing.Imaging.ImageLockMode.WriteOnly,bmp.PixelFormat);
             int result;
-            try{result=CaptureRegion(h,new Box(bounds),new Box(area),bits.Scan0,ticks);}
-            finally{bmp.UnlockBits(bits);}
+            try{
+                try{result=CaptureRegionEx(h,new Box(bounds),new Box(area),bits.Scan0,ticks,allowAlpha?2:0);}
+                catch(EntryPointNotFoundException){result=CaptureRegion(h,new Box(bounds),new Box(area),bits.Scan0,ticks);}
+            }finally{bmp.UnlockBits(bits);}
             RefreshIdle();
-            if(result!=0 && result!=-1)active=null;
+            if(result!=0 && result!=-1 && result!=-6)active=null;
             if(result!=0)return null;
             ok=true;
             return bmp;
@@ -95,6 +102,29 @@ public static System.Drawing.Bitmap TryGpu(IntPtr h,string token,System.Drawing.
         catch(BadImageFormatException){return null;}
         finally{if(!ok)bmp.Dispose();}
     }finally{System.Threading.Monitor.Exit(gate);}
+}
+public static string RunOcr(System.Drawing.Bitmap bmp){
+    if(bmp==null||bmp.Width<=0||bmp.Height<=0)return null;
+    var rect=new System.Drawing.Rectangle(0,0,bmp.Width,bmp.Height);
+    var bits=bmp.LockBits(rect,System.Drawing.Imaging.ImageLockMode.ReadOnly,System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+    try{
+        int stride=bmp.Width*4;
+        var sb=new System.Text.StringBuilder(65536);
+        int len;
+        if(bits.Stride==stride){
+            len=OcrBgra(bits.Scan0,bmp.Width,bmp.Height,sb,sb.Capacity);
+        }else{
+            byte[] buf=new byte[stride*bmp.Height];
+            for(int y=0;y<bmp.Height;y++)Marshal.Copy(IntPtr.Add(bits.Scan0,bits.Stride*y),buf,stride*y,stride);
+            var handle=GCHandle.Alloc(buf,GCHandleType.Pinned);
+            try{len=OcrBgra(handle.AddrOfPinnedObject(),bmp.Width,bmp.Height,sb,sb.Capacity);}
+            finally{handle.Free();}
+        }
+        return len>=0?sb.ToString(0,len):null;
+    }catch(DllNotFoundException){return null;}
+    catch(EntryPointNotFoundException){return null;}
+    catch(BadImageFormatException){return null;}
+    finally{bmp.UnlockBits(bits);}
 }
 [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr h, uint flag);
 [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
@@ -149,11 +179,36 @@ public static void Pointer(IntPtr h,int[] path,System.Threading.EventWaitHandle 
         }
     }finally{mouse_event(4,0,0,0,UIntPtr.Zero);}
 }
+public static void PhysicalDrag(IntPtr h,int sx,int sy,int ex,int ey,Func<bool> aborted){
+    if(aborted!=null && aborted())throw new InvalidOperationException("Physical drag interrupted by human takeover.");
+    if(!SetCursorPos(sx,sy))throw new InvalidOperationException("Pointer unavailable");
+    mouse_event(2,0,0,0,UIntPtr.Zero);
+    try{
+        System.Threading.Thread.Sleep(12);
+        int dx=ex-sx,dy=ey-sy;
+        int steps=Math.Min(32,Math.Max(1,(Math.Max(Math.Abs(dx),Math.Abs(dy))+7)/8));
+        for(int j=1;j<=steps;j++){
+            if((aborted!=null && aborted()) || QiNative.GetAsyncKeyState(27)<0)throw new InvalidOperationException("Physical drag interrupted by human takeover.");
+            int a=sx+dx*j/steps,b=sy+dy*j/steps;
+            if(!SetCursorPos(a,b))throw new InvalidOperationException("Drag interrupted");
+            System.Threading.Thread.Sleep(5);
+        }
+    }finally{mouse_event(4,0,0,0,UIntPtr.Zero);}
+}
 public static byte[] Region(IntPtr h,int width,int height,int[] v){
     if(v.Length!=4||v[0]<0||v[1]<0||v[2]<1||v[3]<1||v[0]>width-v[2]||v[1]>height-v[3]||(long)v[2]*v[3]>1000000)
         throw new ArgumentException("Invalid watch rectangle");
     using(var bmp=QiNative.Capture(h,width,height))
         return Pixels(bmp,new System.Drawing.Rectangle(v[0],v[1],v[2],v[3]));
+}
+public static byte[] RegionFast(IntPtr h,string token,System.Drawing.Rectangle bounds,int[] v,long ticks){
+    if(v.Length!=4||v[0]<0||v[1]<0||v[2]<1||v[3]<1||v[0]>bounds.Width-v[2]||v[1]>bounds.Height-v[3]||(long)v[2]*v[3]>1000000)
+        throw new ArgumentException("Invalid watch rectangle");
+    System.Drawing.Rectangle area;
+    using(var gpu=TryGpuEx(h,token,bounds,v,ticks,false,1000000,1000000,out area)){
+        if(gpu!=null)return Pixels(gpu,new System.Drawing.Rectangle(0,0,gpu.Width,gpu.Height));
+    }
+    return Region(h,bounds.Width,bounds.Height,v);
 }
 static byte[] Pixels(System.Drawing.Bitmap bmp,System.Drawing.Rectangle rect){
     var bits=bmp.LockBits(rect,System.Drawing.Imaging.ImageLockMode.ReadOnly,bmp.PixelFormat);
@@ -166,6 +221,30 @@ static byte[] Pixels(System.Drawing.Bitmap bmp,System.Drawing.Rectangle rect){
 }
 // The worker serializes requests. Reuse only the encoding buffer, never a frame.
 static readonly System.IO.MemoryStream png=new System.IO.MemoryStream();
+static System.Drawing.Imaging.ImageCodecInfo jpegCodec;
+static System.Drawing.Imaging.ImageCodecInfo GetJpegCodec(){
+    if(jpegCodec!=null)return jpegCodec;
+    foreach(var c in System.Drawing.Imaging.ImageCodecInfo.GetImageEncoders())
+        if(c.MimeType=="image/jpeg"){jpegCodec=c;break;}
+    return jpegCodec;
+}
+public static string EncodeJpeg(System.Drawing.Bitmap bmp,int quality,int limit){
+    var codec=GetJpegCodec();
+    if(codec==null)return null;
+    int q=Math.Min(100,Math.Max(1,quality));
+    png.SetLength(0);
+    try{
+        using(var ep=new System.Drawing.Imaging.EncoderParameters(1)){
+            ep.Param[0]=new System.Drawing.Imaging.EncoderParameter(System.Drawing.Imaging.Encoder.Quality,(long)q);
+            bmp.Save(png,codec,ep);
+        }
+        return png.Length>limit ? null : Convert.ToBase64String(png.GetBuffer(),0,(int)png.Length);
+    }finally{
+        Array.Clear(png.GetBuffer(),0,(int)png.Length);
+        png.SetLength(0);
+        if(png.Capacity>limit*2)png.Capacity=0;
+    }
+}
 public static string Encode(System.Drawing.Bitmap bmp,int limit){
     png.SetLength(0);
     try{
@@ -204,8 +283,12 @@ if($ChildId -and ($session -ne $ChildId -or $session -eq $ParentSession -or $Cha
 $BlockedAppFragments+=@('credentialui','credential dialog','windows security','logonui','consent','qi mini desktop','keepass','password manager')
 $mutex=[Threading.Mutex]::new($false,"Local\QiMiniDesktop-Input")
 $paused=if($ChildId){[Threading.EventWaitHandle]::OpenExisting("Global\$Channel-pause")}
+$script:activeMode='background'
+$script:physicalGuard=$null
 function Assert-Running {
- if(($paused -and $paused.WaitOne(0)) -or [QiNative]::GetAsyncKeyState(27) -lt 0){throw 'Paused or Escape pressed'}
+ if($paused -and $paused.WaitOne(0)){throw 'Paused'}
+ if($script:physicalGuard -and $script:physicalGuard.Tripped){throw "Physical takeover ($($script:physicalGuard.Reason)). Inspect before continuing."}
+ if(($ChildId -or $script:activeMode -eq 'physical') -and [QiNative]::GetAsyncKeyState(27) -lt 0){throw 'Paused or Escape pressed'}
 }
 function Read-Window([long]$Number) {
  $handle=[IntPtr]$Number
@@ -281,14 +364,62 @@ function Read-Controls($root,$bounds,$req) {
  }
  [pscustomobject]@{controls=$result.ToArray();truncated=($queue.Count -gt 0 -or $seen -ge 1200);depth=$depth}
 }
+function Format-WinRtOcr($bmp,$offsetX,$offsetY,$response) {
+ $raw=[Qi.Focus]::RunOcr($bmp)
+ if($null -eq $raw){return}
+ $lines=@{}
+ $words=[Collections.Generic.List[object]]::new()
+ foreach($entry in ($raw -split "`n")){
+  if(!$entry){continue}
+  $parts=$entry -split "`t",3
+  if($parts.Count -ne 3){continue}
+  $li=[int]$parts[0]
+  $nums=@($parts[1].Split(',')|ForEach-Object {[int]$_})
+  $txt=$parts[2]
+  if(!$lines.ContainsKey($li)){$lines[$li]=[Collections.Generic.List[string]]::new()}
+  $lines[$li].Add($txt)
+  $words.Add([ordered]@{text=$txt;rect=@(($nums[0]+$offsetX),($nums[1]+$offsetY),$nums[2],$nums[3])})
+ }
+ $joined=(@($lines.Keys|Sort-Object|ForEach-Object {$lines[$_] -join ' '}) -join "`n").Trim()
+ if($joined.Length -gt 5000){$joined=$joined.Substring(0,5000)}
+ $response.ocr=$joined
+ $response.ocrWords=$words.ToArray()
+ $response.ocrBackend='winrt'
+}
+function Encode-JpegPayload($bmp,$quality) {
+ $q=if($null -ne $quality){[int]$quality}else{82}
+ foreach($scale in 1.0,0.75,0.5,0.35){
+  $target=$bmp
+  $owned=$false
+  try{
+   if($scale -lt 1.0){
+    $nw=[Math]::Max(1,[int][Math]::Round($bmp.Width*$scale))
+    $nh=[Math]::Max(1,[int][Math]::Round($bmp.Height*$scale))
+    $target=[Drawing.Bitmap]::new($nw,$nh)
+    $owned=$true
+    $g=[Drawing.Graphics]::FromImage($target)
+    try{$g.InterpolationMode=[Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic;$g.DrawImage($bmp,0,0,$nw,$nh)}finally{$g.Dispose()}
+   }
+   $encoded=[Qi.Focus]::EncodeJpeg($target,$q,$MaxScreenshotPngBytes)
+   if($encoded){return @{width=$target.Width;height=$target.Height;scale=$scale;mimeType='image/jpeg';base64=$encoded}}
+  }finally{if($owned){$target.Dispose()}}
+ }
+ throw 'Capture too large'
+}
 function Capture-Window($handle,$bounds,$req,$response,$ticks) {
  $bmp=$null
  $tree=$response.tree
  $area=[Drawing.Rectangle]::Empty
  $regions=if($req.crops){$req.crops}else{$req.crop}
- if($regions -and !$req.annotate -and $req.backend -ne 'window'){
+ $isJpeg=$req.format -eq 'jpeg'
+ if(!$req.annotate -and $req.backend -ne 'window'){
   $frame=[Drawing.Rectangle]::new($bounds.x,$bounds.y,$bounds.width,$bounds.height)
-  $bmp=[Qi.Focus]::TryGpu($handle,$req.window,$frame,$regions,$ticks,[ref]$area)
+  if($regions){
+   $bmp=[Qi.Focus]::TryGpuEx($handle,$req.window,$frame,$regions,$ticks,$isJpeg,1000000,4000000,[ref]$area)
+  }else{
+   $full=@(0,0,$bounds.width,$bounds.height)
+   $bmp=[Qi.Focus]::TryGpuEx($handle,$req.window,$frame,$full,$ticks,$isJpeg,8500000,8500000,[ref]$area)
+  }
  }
  if($bmp){$response.captureBackend='gpu'}
  else{
@@ -297,6 +428,20 @@ function Capture-Window($handle,$bounds,$req,$response,$ticks) {
   $bmp=[QiNative]::Capture($handle,$bounds.width,$bounds.height)
  }
  try{
+  if($req.ocr -and !$req.crops){
+   if($req.crop){
+    $cv=$req.crop
+    if($cv.Count -ne 4 -or $cv[0] -lt 0 -or $cv[1] -lt 0 -or $cv[2] -le 0 -or $cv[3] -le 0 -or $cv[0]+$cv[2] -gt $bounds.width -or $cv[1]+$cv[3] -gt $bounds.height){throw 'Invalid crop'}
+    if($response.captureBackend -eq 'gpu'){
+     Format-WinRtOcr $bmp $cv[0] $cv[1] $response
+    }else{
+     $ocrCut=$bmp.Clone([Drawing.Rectangle]::new($cv[0],$cv[1],$cv[2],$cv[3]),$bmp.PixelFormat)
+     try{Format-WinRtOcr $ocrCut $cv[0] $cv[1] $response}finally{$ocrCut.Dispose()}
+    }
+   }else{
+    Format-WinRtOcr $bmp 0 0 $response
+   }
+  }
   if($req.annotate){
    $g=[Drawing.Graphics]::FromImage($bmp)
    try{$i=0;foreach($c in $tree.controls){$i++;if(!$c.rect){continue};$r=$c.rect
@@ -309,20 +454,22 @@ function Capture-Window($handle,$bounds,$req,$response,$ticks) {
    $v=[int[]]$req.crops
    if($v.Length -gt 32 -or $v.Length%4){throw 'Expected 1-8 rectangles'}
    $total=0L
+   $q=if($null -ne $req.quality){[int]$req.quality}else{82}
    for($i=0;$i -lt $v.Length;$i+=4){
     $rect=[Drawing.Rectangle]::new($v[$i],$v[$i+1],$v[$i+2],$v[$i+3])
     $rect.Offset(-$area.X,-$area.Y)
     $total+=[long]$rect.Width*$rect.Height
     if($rect.X -lt 0 -or $rect.Y -lt 0 -or $rect.Width -lt 1 -or $rect.Height -lt 1 -or $rect.X -gt $bmp.Width-$rect.Width -or $rect.Y -gt $bmp.Height-$rect.Height -or $total -gt 1000000){throw 'Invalid crops or more than one million pixels'}
     $item=@{width=$rect.Width;height=$rect.Height;scale=1}
+    if($isJpeg){$item.mimeType='image/jpeg'}
     if($req.changed){
      $item.digest=[Qi.Focus]::Fingerprint($bmp,$rect)
      $item.unchanged=[bool]($req.previous -and $req.previous[$i/4] -ceq $item.digest)
     }
     if(!$item.unchanged){
      $cut=$bmp.Clone($rect,$bmp.PixelFormat)
-     try{$item.base64=[Qi.Focus]::Encode($cut,$MaxScreenshotPngBytes)}finally{$cut.Dispose()}
-     if(!$item.base64){throw 'Region too large for lossless capture. Request a smaller region.'}
+     try{$item.base64=if($isJpeg){[Qi.Focus]::EncodeJpeg($cut,$q,$MaxScreenshotPngBytes)}else{[Qi.Focus]::Encode($cut,$MaxScreenshotPngBytes)}}finally{$cut.Dispose()}
+     if(!$item.base64){throw 'Region too large for capture. Request a smaller region.'}
     }
     $item
    }
@@ -334,11 +481,13 @@ function Capture-Window($handle,$bounds,$req,$response,$ticks) {
    if($response.captureBackend -eq 'window'){
     $cut=$bmp.Clone([Drawing.Rectangle]::new($v[0],$v[1],$v[2],$v[3]),$bmp.PixelFormat);$bmp.Dispose();$bmp=$cut
    }
+   if($isJpeg){return Encode-JpegPayload $bmp $req.quality}
    if([long]$bmp.Width*$bmp.Height*4 -le $MaxScreenshotPngBytes){
     $encoded=[Qi.Focus]::Encode($bmp,$MaxScreenshotPngBytes)
     if($encoded){return @{width=$bmp.Width;height=$bmp.Height;scale=1;base64=$encoded}}
    }
   }
+  if($isJpeg){return Encode-JpegPayload $bmp $req.quality}
   $image=Get-OrcaBoundedScreenshotPayload $bmp
   if(!$image.base64){throw 'Capture too large'}
   $image
@@ -470,8 +619,9 @@ function Select-ExplorerItem($element,$window,$before){
 function Invoke-Qi($req) {
  $ticks=[Diagnostics.Stopwatch]::GetTimestamp()
  $mode=if($req.mode){[string]$req.mode}else{'background'}
+ $script:activeMode=$mode
  if($mode -notin 'child','background','virtual','physical' -or (($mode -eq 'child') -ne ($ChildId -gt 0))){throw 'Session mode mismatch'}
- if($req.op -eq 'status'){return @{session=$session;mode=$mode;paused=[bool]($paused -and $paused.WaitOne(0));childBatch=[bool]$ChildId;multiCrop=$true;version='0.9.0'}}
+ if($req.op -eq 'status'){return @{session=$session;mode=$mode;paused=[bool]($paused -and $paused.WaitOne(0));childBatch=[bool]$ChildId;multiCrop=$true;jpeg=$true;winrtOcr=$true;overlay=[bool]('QiOverlay' -as [type]);physicalTakeover=[bool]('QiPhysicalGuard' -as [type]);version='0.10.0'}}
  Assert-Running
  if($req.op -eq 'regions'){$req.op='capture'}
  if($req.op -eq 'windows'){
@@ -485,6 +635,58 @@ function Invoke-Qi($req) {
   if([IO.Path]::GetFileNameWithoutExtension($exe) -in 'cmd','powershell','pwsh','wscript','cscript','mshta','rundll32','regsvr32'){throw 'Choose a desktop application'}
   $p=Start-Process -FilePath $exe -PassThru -WindowStyle Normal
   return @{started=$p.Id;session=$session;verify='Check windows in this child before interacting'}
+ }
+ if($req.op -eq 'overlay'){
+  if($mode -notin 'background','child'){throw 'Use background or child mode for overlay'}
+  if(!('QiOverlay' -as [type])){throw 'Rebuild QiNative.dll to enable overlays'}
+  if($req.clear){[QiOverlay]::Clear();return @{cleared=$true;mode=$mode;session=$session}}
+  $ox=0;$oy=0;$ovRoot=$null;$ovBounds=$null
+  if($req.window){
+   if($req.window -notmatch '^\d+-\d+-\d+-(\d+)$'){throw 'Use the window token from windows'}
+   $oh=[IntPtr]([long]$Matches[1])
+   $ow=Read-Window $oh.ToInt64()
+   if($ow.window -cne $req.window){throw 'Stale window'}
+   if([QiNative]::IsIconic($oh)){throw 'Restore the target first'}
+   $ovRoot=[Windows.Automation.AutomationElement]::FromHandle($oh)
+   if([Qi.Focus]::HasProtectedField($oh) -or $ovRoot.FindFirst([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::IsPasswordProperty,$true))){throw 'Protected window'}
+   $ovBounds=Get-OrcaWindowFrame ([pscustomobject]@{MainWindowHandle=$oh}) $ovRoot
+   $ox=[int]$ovBounds.x;$oy=[int]$ovBounds.y
+  }
+  $list=[Collections.Generic.List[QiOverlayItem]]::new()
+  if($req.items){
+   foreach($spec in $req.items){
+    $rx=$null;$ry=$null;$rw=$null;$rh=$null
+    if($spec.rect){
+     $rx=[int]$spec.rect[0]+$ox;$ry=[int]$spec.rect[1]+$oy;$rw=[int]$spec.rect[2];$rh=[int]$spec.rect[3]
+    }elseif($ovRoot -and ($spec.id -or $spec.find)){
+     $el=$null
+     if($spec.id){
+      $el=Find-OrcaElement $ovRoot ([pscustomobject]@{index=1;runtimeId=@($spec.id.Split('_')|ForEach-Object {[int]$_})})
+     }else{
+      $nc=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,[string]$spec.find)
+      $ac=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::AutomationIdProperty,[string]$spec.find)
+      $found=$ovRoot.FindAll([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.OrCondition]::new($nc,$ac))
+      if($found.Count -ge 1){$el=$found.Item(0)}
+     }
+     if(!$el -or (Test-OrcaSensitiveElement $el)){throw 'Overlay target control not found or protected'}
+     $ef=Get-OrcaElementFrame $el $ovBounds
+     if(!$ef){throw 'Overlay target has no bounds'}
+     $rx=[int]$ef.x+$ox;$ry=[int]$ef.y+$oy;$rw=[int]$ef.width;$rh=[int]$ef.height
+    }else{throw 'Overlay item requires rect or window with id/find'}
+    if($rw -lt 1 -or $rh -lt 1){throw 'Invalid overlay rectangle'}
+    $item=[QiOverlayItem]::new()
+    $item.X=$rx;$item.Y=$ry;$item.Width=$rw;$item.Height=$rh
+    $item.Label=if($spec.label){([string]$spec.label).Substring(0,[Math]::Min(120,([string]$spec.label).Length))}else{''}
+    $item.ColorName=if($spec.color){[string]$spec.color}else{'orange'}
+    $item.Style=if($spec.style){[string]$spec.style}else{'box'}
+    $list.Add($item)
+   }
+  }
+  $note=if($req.note){([string]$req.note).Substring(0,[Math]::Min(180,([string]$req.note).Length))}else{''}
+  if(!$list.Count -and !$note){throw 'Overlay requires items, note, or clear'}
+  $ttl=if($null -ne $req.ttlMs){[int]$req.ttlMs}else{5000}
+  $ok=[QiOverlay]::Show($list.ToArray(),$note,$ttl)
+  return @{shown=[bool]$ok;count=$list.Count;ttlMs=$ttl;mode=$mode;session=$session}
  }
  if($req.window -notmatch '^\d+-\d+-\d+-(\d+)$'){throw 'Use the window token from windows'}
  $h=[IntPtr]([long]$Matches[1])
@@ -544,7 +746,8 @@ function Invoke-Qi($req) {
   $delay=if($timings[$timingKey]){$timings[$timingKey]}else{16}
   if($req.watch){
    if([QiNative]::IsIconic($h) -or [Qi.Focus]::HasProtectedField($h) -or $root.FindFirst([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::IsPasswordProperty,$true))){throw 'Cannot watch a minimized or protected window'}
-   $priorPixels=[Qi.Focus]::Region($h,$bounds.width,$bounds.height,$req.watch)
+   $watchFrame=[Drawing.Rectangle]::new($bounds.x,$bounds.y,$bounds.width,$bounds.height)
+   $priorPixels=[Qi.Focus]::RegionFast($h,$req.window,$watchFrame,$req.watch,$ticks)
   }
  }
  if($mode -eq 'virtual'){
@@ -612,41 +815,49 @@ function Invoke-Qi($req) {
     if(!$focused -or $focused.Current.ProcessId -ne [QiNative]::Owner($h) -or (Test-OrcaSensitiveElement $focused)){throw 'No safe text target'}
    }
    if($req.op -in 'click','move','scroll','drag'){$point=Get-Point $req.at $bounds $h}
-   Assert-Running
-   switch($req.op){
-    'click' {
-     $count=if($req.count -eq 2){2}else{1}
-     if($ChildId -and $req.expect){
-      $el=[Windows.Automation.AutomationElement]::FromPoint([Windows.Point]::new($point.x,$point.y))
-      if(!$el -or $el.Current.ProcessId -ne [QiNative]::Owner($h) -or (Test-OrcaSensitiveElement $el)){throw 'No safe click target'}
-     }
-     if($ChildId -and $count -eq 1 -and !$req.modifiers -and (!$req.button -or $req.button -eq 'left')){
-      [Qi.Focus]::Pointer($h,@($point.x,$point.y),$paused)
-     }else{Send-OrcaMouseClick $h $point.x $point.y $req.button $count $req.modifiers}
-    }
-    'focus' {if(!(Wait-OrcaWindowFocused $h 400)){throw 'Focus denied'}}
-    'move' {[void][OrcaDesktopWin32]::SetCursorPos($point.x,$point.y)}
-    'scroll' {
-     if($req.direction -notin 'up','down'){throw 'Specify up or down'}
-     [void][OrcaDesktopWin32]::SetCursorPos($point.x,$point.y)
-     $delta=if($req.direction -eq 'up'){120}else{-120}
-     [OrcaDesktopWin32]::mouse_event($MouseEvents.Wheel,0,0,$delta,[UIntPtr]::Zero)
-    }
-    'drag' {
-     $end=Get-Point $req.to $bounds $h
-     if($ChildId){
-      $path=@($point.x,$point.y)
-      for($j=0;$j -lt $req.points.Count;$j+=2){
-       $via=Get-Point @($req.points[$j],$req.points[$j+1]) $bounds $h
-       $path+=@($via.x,$via.y)
+   $script:physicalGuard=if($mode -eq 'physical' -and ('QiPhysicalGuard' -as [type])){[QiPhysicalGuard]::new()}else{$null}
+   try{
+    Assert-Running
+    switch($req.op){
+     'click' {
+      $count=if($req.count -eq 2){2}else{1}
+      if($ChildId -and $req.expect){
+       $el=[Windows.Automation.AutomationElement]::FromPoint([Windows.Point]::new($point.x,$point.y))
+       if(!$el -or $el.Current.ProcessId -ne [QiNative]::Owner($h) -or (Test-OrcaSensitiveElement $el)){throw 'No safe click target'}
       }
-      [Qi.Focus]::Pointer($h,($path+@($end.x,$end.y)),$paused)
-     }else{Send-OrcaDrag $h $point $end}
+      if($ChildId -and $count -eq 1 -and !$req.modifiers -and (!$req.button -or $req.button -eq 'left')){
+       [Qi.Focus]::Pointer($h,@($point.x,$point.y),$paused)
+      }else{Send-OrcaMouseClick $h $point.x $point.y $req.button $count $req.modifiers}
+     }
+     'focus' {if(!(Wait-OrcaWindowFocused $h 400)){throw 'Focus denied'}}
+     'move' {[void][OrcaDesktopWin32]::SetCursorPos($point.x,$point.y)}
+     'scroll' {
+      if($req.direction -notin 'up','down'){throw 'Specify up or down'}
+      [void][OrcaDesktopWin32]::SetCursorPos($point.x,$point.y)
+      $delta=if($req.direction -eq 'up'){120}else{-120}
+      [OrcaDesktopWin32]::mouse_event($MouseEvents.Wheel,0,0,$delta,[UIntPtr]::Zero)
+     }
+     'drag' {
+      $end=Get-Point $req.to $bounds $h
+      if($ChildId){
+       $path=@($point.x,$point.y)
+       for($j=0;$j -lt $req.points.Count;$j+=2){
+        $via=Get-Point @($req.points[$j],$req.points[$j+1]) $bounds $h
+        $path+=@($via.x,$via.y)
+       }
+       [Qi.Focus]::Pointer($h,($path+@($end.x,$end.y)),$paused)
+      }elseif($script:physicalGuard){
+       [Qi.Focus]::PhysicalDrag($h,$point.x,$point.y,$end.x,$end.y,[Func[bool]]{return [bool]($script:physicalGuard -and $script:physicalGuard.Tripped)})
+      }else{Send-OrcaDrag $h $point $end}
+     }
+     'type' {Send-OrcaText $h (Get-OrcaRequiredString $req.text 'text')}
+     'paste' {Send-OrcaPasteText $h (Get-OrcaRequiredString $req.text 'text')}
+     'key' {Send-OrcaKey $h (Get-OrcaRequiredString $req.key 'key')}
+     'hotkey' {Send-OrcaHotkey $h (Get-OrcaRequiredString $req.key 'key')}
     }
-    'type' {Send-OrcaText $h (Get-OrcaRequiredString $req.text 'text')}
-    'paste' {Send-OrcaPasteText $h (Get-OrcaRequiredString $req.text 'text')}
-    'key' {Send-OrcaKey $h (Get-OrcaRequiredString $req.key 'key')}
-    'hotkey' {Send-OrcaHotkey $h (Get-OrcaRequiredString $req.key 'key')}
+    Assert-Running
+   }finally{
+    if($script:physicalGuard){$script:physicalGuard.Dispose();$script:physicalGuard=$null}
    }
   }
  }
@@ -663,7 +874,7 @@ function Invoke-Qi($req) {
   $changed=$changed -or $before -ne (Get-ForegroundRoot)
   if($ChildId -and $req.watch){
    if($changed){break}
-   $visual=[Qi.Focus]::Different($priorPixels,[Qi.Focus]::Region($h,$bounds.width,$bounds.height,$req.watch))
+   $visual=[Qi.Focus]::Different($priorPixels,[Qi.Focus]::RegionFast($h,$req.window,$watchFrame,$req.watch,[Diagnostics.Stopwatch]::GetTimestamp()))
    if($visual){break}
   }elseif($selection){$verified=$selection.Current.IsSelected}
   elseif($req.op -eq 'set'){

@@ -19,7 +19,7 @@ async function send(op,args={},fail=false){
  assert(!res.isError||fail,res.content.at(-1).text.slice(0,160))
  const data=JSON.parse(res.content.at(-1).text)
  assert.equal(res.isError,fail,JSON.stringify(data).slice(0,300))
- if(op==='capture'&&!fail)assert(res.content[0].data.startsWith('iVBOR'))
+ if(op==='capture'&&!fail)assert(res.content[0].data.startsWith(args.format==='jpeg'?'/9j/':'iVBOR'))
  return data
 }
 try{
@@ -94,7 +94,36 @@ try{
   }
  }finally{await send('click',{window,id:protect.id})}
  assert(!(await capture(plain)).isError)
- console.log('PASS capture backend, annotation fallback and live password checks')
+ // Verify JPEG capture, quality guards, WinRT OCR with bounding boxes, and warm GPU static capture
+ const jpegRes=await capture({...plain,format:'jpeg',quality:80})
+ assert(!jpegRes.isError&&jpegRes.content[0].mimeType==='image/jpeg'&&jpegRes.content[0].data.startsWith('/9j/'))
+ assert((await capture({...plain,quality:80})).isError)
+ assert((await capture({...plain,format:'jpeg',quality:101})).isError)
+ const jpegCrops=await capture({crops:[...btn.rect,12,60,4,4],format:'jpeg',quality:75})
+ assert(!jpegCrops.isError&&jpegCrops.content[0].mimeType==='image/jpeg'&&jpegCrops.content[1].mimeType==='image/jpeg')
+ const ocrShot=await send('capture',{window,ocr:true})
+ assert.equal(ocrShot.ocrBackend,'winrt')
+ assert(/DESKTOP|MINI|Count/i.test(ocrShot.ocr),'Unexpected OCR: '+ocrShot.ocr)
+ assert(Array.isArray(ocrShot.ocrWords)&&ocrShot.ocrWords.length>0)
+ for(const w of ocrShot.ocrWords){assert(typeof w.text==='string'&&Array.isArray(w.rect)&&w.rect.length===4)}
+ // Warm up GPU capture and verify static-window capture stays on GPU
+ await capture(plain)
+ await new Promise(r=>setTimeout(r,200))
+ const warmGpu=await capture(plain)
+ assert(!warmGpu.isError&&JSON.parse(warmGpu.content[1].text).captureBackend==='gpu','Expected warm GPU capture, got '+warmGpu.content[1].text)
+ // Verify click-through visual overlay guidance (non-activating, clearable, and blocks protected windows)
+ const ovShown=await send('overlay',{window,note:'Qi guidance smoke check',ttlMs:1200,items:[{id:btn.id,label:'Counter',color:'orange',style:'box'},{rect:[24,195,120,32],label:'Target',color:'blue',style:'arrow'}]})
+ assert(ovShown.shown&&ovShown.count===2)
+ const ovCleared=await send('overlay',{clear:true})
+ assert(ovCleared.cleared)
+ assert((await call('tools/call',{name:'qi_desktop',arguments:{op:'overlay',mode:'virtual',note:'bad'}})).isError)
+ assert((await call('tools/call',{name:'qi_desktop',arguments:{op:'overlay',items:[{id:btn.id}]}})).isError)
+ await send('click',{window,id:protect.id})
+ try{await send('overlay',{window,note:'blocked'},true)}
+ finally{await send('click',{window,id:protect.id})}
+ assert((await call('tools/call',{name:'qi_desktop',arguments:{op:'tile',windows:[window]}})).isError)
+ assert((await call('tools/call',{name:'qi_desktop',arguments:{op:'tile',mode:'virtual',windows:[window,window]}})).isError)
+ console.log('PASS capture backend, JPEG, WinRT OCR boxes, warm GPU, overlays, tile guards and live password checks')
  const group=await call('tools/call',{name:'qi_batch',arguments:{steps:[{op:'inspect',mode,window,find:'Count'},{op:'status',mode}]}})
  assert(!group.isError&&group.content.length===2)
  if(mode==='background'){

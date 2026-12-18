@@ -15,8 +15,14 @@ $task.Settings.ExecutionTimeLimit='PT0S'
 $task.Principal.LogonType=3
 $task.Principal.RunLevel=0
 $act=$task.Actions.Create(0)
-$act.Path="$env:WINDIR\System32\WindowsPowerShell\v1.0\powershell.exe"
-$act.Arguments="-NoProfile -NonInteractive -WindowStyle Hidden -STA -File ""$PSScriptRoot\Worker.ps1"" $ChildId $ParentSession $Channel"
+$nativeWorker=Join-Path (Split-Path $PSScriptRoot) 'bin\QiWorker.exe'
+if(Test-Path -LiteralPath $nativeWorker -PathType Leaf){
+ $act.Path=$nativeWorker
+ $act.Arguments="$ChildId $ParentSession $Channel"
+}else{
+ $act.Path="$env:WINDIR\System32\WindowsPowerShell\v1.0\powershell.exe"
+ $act.Arguments="-NoProfile -NonInteractive -WindowStyle Hidden -STA -File ""$PSScriptRoot\Worker.ps1"" $ChildId $ParentSession $Channel"
+}
 $reg=$root.RegisterTaskDefinition($Channel,$task,2,$null,$null,3)
 try{
  $run=$reg.RunEx($null,4,$ChildId,$null)

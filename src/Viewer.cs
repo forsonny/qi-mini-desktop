@@ -29,19 +29,48 @@ class Viewer:Form {
  readonly EventWaitHandle pause;
  long login=-1;
  uint child=uint.MaxValue;
- bool launched,parked,closing,disconnected;
+ bool launched,parked,pip,closing,disconnected;
  readonly bool demo=Array.IndexOf(Environment.GetCommandLineArgs(),"--test")>=0;
+ readonly int desktopWidth,desktopHeight;
+ static int ParseDim(string flag,int fallback,int min,int max){
+  var args=Environment.GetCommandLineArgs();
+  int idx=Array.IndexOf(args,flag);
+  int val;
+  if(idx>=0 && idx+1<args.Length && int.TryParse(args[idx+1],out val) && val>=min && val<=max)return val;
+  return fallback;
+ }
+ static bool ShellReady(uint sessionId){
+  try{
+   foreach(var p in Process.GetProcessesByName("explorer")){
+    try{if((uint)p.SessionId==sessionId)return true;}catch{}
+    finally{p.Dispose();}
+   }
+  }catch{}
+  return false;
+ }
  string Marker {get{return Path.Combine(state,"viewer-"+parent+".txt");}}
  bool OwnChild(){uint id;return child!=uint.MaxValue && WTSGetChildSessionId(out id) && id==child && id>0 && id!=parent;}
  void Notify(string msg){tray.ShowBalloonTip(4000,"Qi Mini Desktop",msg,ToolTipIcon.Info);}
  void ShowDesktop(){
-  parked=false;viewer.Enabled=true;ShowInTaskbar=true;WindowState=FormWindowState.Normal;
+  parked=false;pip=false;TopMost=false;viewer.Enabled=true;ShowInTaskbar=true;WindowState=FormWindowState.Normal;
+  ClientSize=new Size(960,600);
   Location=new Point(Screen.PrimaryScreen.WorkingArea.Left+80,Screen.PrimaryScreen.WorkingArea.Top+80);
+  Text="Qi Mini Desktop - child desktop";
   Show();Activate();
+ }
+ void ShowPip(){
+  if(!launched)return;
+  parked=false;pip=true;viewer.Enabled=false;ShowInTaskbar=false;WindowState=FormWindowState.Normal;TopMost=true;
+  var work=Screen.PrimaryScreen.WorkingArea;
+  ClientSize=new Size(420,270);
+  int x=work.Right-Width-16,y=work.Bottom-Height-16;
+  Text=pause.WaitOne(0)?"Qi Mini Desktop - PiP (paused)":"Qi Mini Desktop - PiP";
+  Show();
+  QiNative.SetWindowPos(Handle,new IntPtr(-1),x,y,Width,Height,0x0010|0x0040);
  }
  void Park(){
   if(!launched||parked)return;
-  viewer.Enabled=false;
+  pip=false;TopMost=false;viewer.Enabled=false;
   if(QiNative.GetForegroundWindow()==Handle){
    if(previous!=IntPtr.Zero && IsWindowVisible(previous) && !QiNative.IsIconic(previous))SetForegroundWindow(previous);
    if(QiNative.GetForegroundWindow()==Handle){
@@ -61,6 +90,7 @@ class Viewer:Form {
  void Pause(bool value){
   if(value)pause.Set();else pause.Reset();
   tray.Text=value?"Qi Mini Desktop - paused":"Qi Mini Desktop";
+  if(pip)Text=value?"Qi Mini Desktop - PiP (paused)":"Qi Mini Desktop - PiP";
   Notify(value?"Paused. Resume from the tray.":"Ready.");
  }
  protected override void WndProc(ref Message msg){
@@ -68,12 +98,15 @@ class Viewer:Form {
   base.WndProc(ref msg);
  }
  public Viewer(){
+  desktopWidth=ParseDim("--width",1280,800,3840);
+  desktopHeight=ParseDim("--height",800,600,2160);
   pause=new EventWaitHandle(false,EventResetMode.ManualReset,@"Global\"+channel+"-pause");
   Text="Qi Mini Desktop - sign in locally";StartPosition=FormStartPosition.CenterScreen;
-  ClientSize=new Size(960,600);MinimumSize=new Size(480,340);
+  ClientSize=new Size(960,600);MinimumSize=new Size(320,200);
   ((ISupportInitialize)viewer).BeginInit();Controls.Add(viewer);viewer.Dock=DockStyle.Fill;((ISupportInitialize)viewer).EndInit();
   var menu=new ContextMenuStrip();
   menu.Items.Add("Show desktop",null,(s,e)=>ShowDesktop());
+  menu.Items.Add("Mini preview (PiP)",null,(s,e)=>ShowPip());
   menu.Items.Add("Park off-screen",null,(s,e)=>Park());
   menu.Items.Add("Pause input",null,(s,e)=>Pause(true));
   menu.Items.Add("Resume",null,(s,e)=>Pause(false));
@@ -104,7 +137,7 @@ class Viewer:Form {
     if(!enabled)throw new Exception("Child sessions could not be enabled.");
    }
    var settings=(MSTSCLib.IMsRdpExtendedSettings)viewer.GetOcx();
-   viewer.Server="localhost";viewer.DesktopWidth=1280;viewer.DesktopHeight=800;
+   viewer.Server="localhost";viewer.DesktopWidth=desktopWidth;viewer.DesktopHeight=desktopHeight;
    viewer.AdvancedSettings8.RedirectClipboard=false;viewer.AdvancedSettings8.RedirectDrives=false;viewer.AdvancedSettings8.RedirectPrinters=false;
    object mode=true;settings.set_Property("ConnectToChildSession",ref mode);
    viewer.AdvancedSettings9.EnableCredSspSupport=true;viewer.AdvancedSettings9.SmartSizing=true;viewer.AdvancedSettings9.EnableAutoReconnect=false;
@@ -118,7 +151,8 @@ class Viewer:Form {
   uint id;
   if(child==uint.MaxValue && WTSGetChildSessionId(out id) && id>0 && id!=parent && id!=uint.MaxValue)child=id;
   if(!OwnChild())return;
-  if(!launched && watch.ElapsedMilliseconds-login>8000){
+  long sinceLogin=watch.ElapsedMilliseconds-login;
+  if(!launched && (sinceLogin>8000 || (sinceLogin>1500 && ShellReady(child)))){
    var script=Path.GetFullPath(Path.Combine(bin,@"..\src\StartWorker.ps1"));
    var p=Process.Start(new ProcessStartInfo("powershell.exe","-NoProfile -NonInteractive -File \""+script+"\" "+child+" "+parent+" "+channel){UseShellExecute=false,CreateNoWindow=true});
    if(!p.WaitForExit(15000)||p.ExitCode!=0)throw new Exception("Could not start the child worker.");

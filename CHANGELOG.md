@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+## [0.10.0] - 2026-12-18
+
+### Added
+
+- Pre-compiled native C# worker (`bin\QiWorker.exe`, built from `src\Worker.cs` + `src\Engine.cs` in `QiNative.dll`) eliminating PowerShell 5.1 startup and `Add-Type` cold-compile overhead.
+- Multi-agent child desktop sharing: persistent multi-instance named pipes (up to 8 concurrent connections), queued mutex turn-taking (instead of instant `Desktop busy` errors), non-blocking read-only `status`/`windows`/`overlay` calls, and a `tile` operation (`horizontal`, `vertical`, `grid`) to arrange 2–4 windows side-by-side without overlap.
+- Click-through, non-activating on-screen visual overlays (`overlay` op) supporting control/rect highlights, arrows, labels, top banner notes, auto-expiry (`ttlMs`), and `clear: true` in background and child modes.
+- Built-in Windows WinRT OCR (`OcrBgra` in `QiGpu.dll`) returning recognized text (`ocr`), word-level bounding boxes in window pixels (`ocrWords`), and `ocrBackend: "winrt"` with automatic fallback to Tesseract if unavailable.
+- Optional JPEG capture format (`format: "jpeg"`, optional `quality` 1–100) for single captures and multi-region `crops`, with dynamic `mimeType` passthrough in MCP image blocks.
+- Physical-mode-only human takeover guard (`QiPhysicalGuard`) that aborts active physical input on genuine mouse movement or double-Escape without affecting background, virtual, or child multitasking.
+- Child viewer Mini preview (PiP) tray mode, configurable `--width` / `--height` startup resolution, and shell-readiness polling instead of a fixed 8-second post-login delay.
+
+### Changed
+
+- `windows` enumeration now uses direct Win32 process queries (`TryGetProcessMeta`), cutting window listing latency by ~35–40×.
+- `inspect` uses batched UIA `CacheRequest` with leaf-control skipping; capture password verification uses native C++ UIA3 (`CUIAutomation8` `UiaHasPassword`).
+- Windows Graphics Capture (`QiGpu.dll`) now drains frames continuously in `FrameArrived` (3-buffer pool), caches the latest frame with 0 ms static-window reads and 64-bit pixel scans, clamps full-window captures cleanly to `DWMWA_EXTENDED_FRAME_BOUNDS`, extends idle keep-alive to 45 seconds, supports full-window GPU captures and GPU-backed child `watch` polling, and requests borderless capture when supported.
+- `qi.mjs` maintains a persistent child named-pipe connection and caches child worker capabilities per pipe to avoid redundant `status` round-trips and reconnects.
+- `QiNative.SetProcessDPIAware()` now prefers Per-Monitor DPI Awareness V2 with automatic fallback.
+- Host background and virtual modes no longer abort on stray Escape key presses in unrelated apps.
+
 ## [0.9.0] - 2026-12-14
 
 ### Added
