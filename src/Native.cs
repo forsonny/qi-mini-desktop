@@ -199,11 +199,13 @@ public static class QiOverlay {
             expiry.Stop();
             var screen = SystemInformation.VirtualScreen;
             Rectangle bounds = Rectangle.Empty;
-            var primary = Screen.PrimaryScreen.WorkingArea;
+            var targetScreen = (items != null && items.Length > 0)
+                ? Screen.FromPoint(new Point(items[0].X + Math.Max(1, items[0].Width) / 2, items[0].Y + Math.Max(1, items[0].Height) / 2)).WorkingArea
+                : Screen.PrimaryScreen.WorkingArea;
             Rectangle bannerRect = Rectangle.Empty;
             if (!string.IsNullOrEmpty(note)) {
-                int bw = Math.Min(primary.Width - 80, Math.Max(260, note.Length * 9 + 48));
-                bannerRect = new Rectangle(primary.Left + (primary.Width - bw) / 2, primary.Top + 18, bw, 42);
+                int bw = Math.Min(targetScreen.Width - 80, Math.Max(260, note.Length * 9 + 48));
+                bannerRect = new Rectangle(targetScreen.Left + (targetScreen.Width - bw) / 2, targetScreen.Top + 18, bw, 42);
                 bounds = bannerRect;
             }
             if (items != null) {

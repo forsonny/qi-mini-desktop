@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## [0.10.1] - 2026-12-18
+
+### Fixed
+
+- Tightened Qi's self-protection window-title blocklist to exact Qi viewer/setup/confirmation dialog titles so unrelated editors, terminals, File Explorer windows, and browser tabs mentioning "Qi Mini Desktop" in their titles are no longer blocked.
+- `overlay` `find` now matches case-insensitively with a `Descendants` substring fallback so deeply nested controls in Electron/Chromium apps resolve directly in one call.
+- Multi-monitor `overlay` guidance banners now appear on the monitor containing the highlighted target instead of always defaulting to the primary monitor.
+
 ## [0.10.0] - 2026-12-18
 
 ### Added

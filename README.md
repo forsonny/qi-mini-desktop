@@ -25,18 +25,18 @@ Only connect trusted local clients. Read the [security notes](SECURITY.md) befor
 
 Windows PowerShell 5.1 and .NET Framework 4.8 are required. The installer includes a private Node.js runtime. For other versions, use the checksum in the [corresponding release notes](https://github.com/forsonny/qi-mini-desktop/releases).
 
-#### Install the unsigned v0.10.0 MSI
+#### Install the unsigned v0.10.1 MSI
 
-**This installer is unsigned.** Windows may show **Unknown publisher** or **Windows protected your PC**. Only continue if you trust the project and downloaded the MSI from [the official v0.10.0 release](https://github.com/forsonny/qi-mini-desktop/releases/tag/v0.10.0).
+**This installer is unsigned.** Windows may show **Unknown publisher** or **Windows protected your PC**. Only continue if you trust the project and downloaded the MSI from [the official v0.10.1 release](https://github.com/forsonny/qi-mini-desktop/releases/tag/v0.10.1).
 
-1. Download `Qi-Mini-Desktop-0.10.0-win-x64.msi` and its matching `.msi.sha256` file into the same folder. In File Explorer, open the folder containing the download, click the address bar, type `powershell` and press Enter.
+1. Download `Qi-Mini-Desktop-0.10.1-win-x64.msi` and its matching `.msi.sha256` file into the same folder. In File Explorer, open the folder containing the download, click the address bar, type `powershell` and press Enter.
 2. Paste this check into PowerShell. It reads the file without launching it.
 
 ```powershell
-$expected = ([IO.File]::ReadAllText((Get-Item -LiteralPath '.\Qi-Mini-Desktop-0.10.0-win-x64.msi.sha256' -ErrorAction Stop).FullName) -split '\s+')[0]
+$expected = ([IO.File]::ReadAllText((Get-Item -LiteralPath '.\Qi-Mini-Desktop-0.10.1-win-x64.msi.sha256' -ErrorAction Stop).FullName) -split '\s+')[0]
 $sha = [System.Security.Cryptography.SHA256]::Create()
 try {
-    $file = Get-Item -LiteralPath '.\Qi-Mini-Desktop-0.10.0-win-x64.msi' -ErrorAction Stop
+    $file = Get-Item -LiteralPath '.\Qi-Mini-Desktop-0.10.1-win-x64.msi' -ErrorAction Stop
     $hash = $sha.ComputeHash([IO.File]::ReadAllBytes($file.FullName))
     [BitConverter]::ToString($hash).Replace('-', '') -eq $expected
 } finally { $sha.Dispose() }

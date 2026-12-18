@@ -280,7 +280,7 @@ function Get-ForegroundRoot([IntPtr]$fg=[QiNative]::GetForegroundWindow()) {
 }
 $session=(Get-Process -Id $PID).SessionId
 if($ChildId -and ($session -ne $ChildId -or $session -eq $ParentSession -or $Channel -notmatch '^QiMini-[a-f0-9]{32}$')){throw 'Wrong child session'}
-$BlockedAppFragments+=@('credentialui','credential dialog','windows security','logonui','consent','qi mini desktop','keepass','password manager')
+$BlockedAppFragments+=@('credentialui','credential dialog','windows security','logonui','consent','qi mini desktop setup','qi mini desktop | physical control','qi mini desktop - sign in locally','qi mini desktop - child desktop','qi mini desktop - pip','keepass','password manager')
 $mutex=[Threading.Mutex]::new($false,"Local\QiMiniDesktop-Input")
 $paused=if($ChildId){[Threading.EventWaitHandle]::OpenExisting("Global\$Channel-pause")}
 $script:activeMode='background'
@@ -621,7 +621,7 @@ function Invoke-Qi($req) {
  $mode=if($req.mode){[string]$req.mode}else{'background'}
  $script:activeMode=$mode
  if($mode -notin 'child','background','virtual','physical' -or (($mode -eq 'child') -ne ($ChildId -gt 0))){throw 'Session mode mismatch'}
- if($req.op -eq 'status'){return @{session=$session;mode=$mode;paused=[bool]($paused -and $paused.WaitOne(0));childBatch=[bool]$ChildId;multiCrop=$true;jpeg=$true;winrtOcr=$true;overlay=[bool]('QiOverlay' -as [type]);physicalTakeover=[bool]('QiPhysicalGuard' -as [type]);version='0.10.0'}}
+ if($req.op -eq 'status'){return @{session=$session;mode=$mode;paused=[bool]($paused -and $paused.WaitOne(0));childBatch=[bool]$ChildId;multiCrop=$true;jpeg=$true;winrtOcr=$true;overlay=[bool]('QiOverlay' -as [type]);physicalTakeover=[bool]('QiPhysicalGuard' -as [type]);version='0.10.1'}}
  Assert-Running
  if($req.op -eq 'regions'){$req.op='capture'}
  if($req.op -eq 'windows'){

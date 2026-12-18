@@ -223,7 +223,7 @@ async function batch(steps){
 }
 async function rpc(m){
  const response={jsonrpc:'2.0',id:m.id}
- if(m.method==='initialize')response.result={protocolVersion:['2024-11-05','2025-03-26','2025-06-18','2025-11-25'].includes(m.params.protocolVersion)?m.params.protocolVersion:'2025-06-18',capabilities:{tools:{}},serverInfo:{name:'qi-mini-desktop',version:'0.10.0'}}
+ if(m.method==='initialize')response.result={protocolVersion:['2024-11-05','2025-03-26','2025-06-18','2025-11-25'].includes(m.params.protocolVersion)?m.params.protocolVersion:'2025-06-18',capabilities:{tools:{}},serverInfo:{name:'qi-mini-desktop',version:'0.10.1'}}
  else if(m.method==='tools/list')response.result={tools}
  else if(m.method==='ping')response.result={}
  else if(m.method==='tools/call'){
@@ -264,7 +264,7 @@ try{
   const p=spawn(join(root,'bin','QiMini.exe'),pass,{detached:true,stdio:'ignore'})
   p.unref()
  }else if(!cmd||cmd==='--help'){
-  console.log('Qi Mini Desktop 0.10.0 | setup | open [--width W --height H] | mcp | json (stdin) | '+operations.join(' ')+'\n--mode background|virtual|child|physical --window TOKEN --id ID --at X,Y --format png|jpeg --out NEW.png')
+  console.log('Qi Mini Desktop 0.10.1 | setup | open [--width W --height H] | mcp | json (stdin) | '+operations.join(' ')+'\n--mode background|virtual|child|physical --window TOKEN --id ID --at X,Y --format png|jpeg --out NEW.png')
  }else{
   let q={op:cmd},out
   if(cmd==='json')q=JSON.parse(readFileSync(0,'utf8'))

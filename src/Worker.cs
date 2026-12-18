@@ -20,7 +20,9 @@ class QiWorker {
     static readonly string[] BlockedFragments = {
         "1password", "bitwarden", "dashlane", "lastpass", "nordpass", "proton pass",
         "credentialui", "credential dialog", "windows security", "logonui", "consent",
-        "qi mini desktop", "keepass", "password manager"
+        "qi mini desktop setup", "qi mini desktop | physical control",
+        "qi mini desktop - sign in locally", "qi mini desktop - child desktop", "qi mini desktop - pip",
+        "keepass", "password manager"
     };
     static readonly string[] PreferOps = {
         "click", "invoke", "select", "toggle", "scroll", "set", "move", "drag", "photoshopSelect"
@@ -739,7 +741,7 @@ class QiWorker {
                 { "tile", true },
                 { "physicalTakeover", true },
                 { "workerEngine", "native" },
-                { "version", "0.10.0" }
+                { "version", "0.10.1" }
             };
         }
         AssertRunning();
@@ -811,9 +813,23 @@ class QiWorker {
                             ovEl = QiUia.FindByRuntimeId(ovRoot, ParseRuntimeId(sid));
                         } else {
                             var found = ovRoot.FindAll(TreeScope.Descendants, new OrCondition(
-                                new PropertyCondition(AutomationElement.NameProperty, sfind),
-                                new PropertyCondition(AutomationElement.AutomationIdProperty, sfind)));
+                                new PropertyCondition(AutomationElement.NameProperty, sfind, PropertyConditionFlags.IgnoreCase),
+                                new PropertyCondition(AutomationElement.AutomationIdProperty, sfind, PropertyConditionFlags.IgnoreCase)));
                             if (found.Count >= 1) ovEl = found[0];
+                            if (ovEl == null) {
+                                var all = ovRoot.FindAll(TreeScope.Descendants, Automation.ControlViewCondition);
+                                for (int k = 0; k < all.Count && k < 1500; k++) {
+                                    try {
+                                        var cand = all[k];
+                                        string cn = cand.Current.Name ?? "";
+                                        string ca = cand.Current.AutomationId ?? "";
+                                        if (cn.IndexOf(sfind, StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                            ca.IndexOf(sfind, StringComparison.OrdinalIgnoreCase) >= 0) {
+                                            ovEl = cand; break;
+                                        }
+                                    } catch {}
+                                }
+                            }
                         }
                         if (ovEl == null || QiUia.IsSensitive(ovEl)) throw new Exception("Overlay target control not found or protected");
                         int[] ef = QiUia.ElementRect(ovEl, ovBounds);
